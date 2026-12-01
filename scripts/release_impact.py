@@ -27,6 +27,8 @@ NON_PACKAGE_PREFIXES = ('docs/', 'tests/', 'ran-selector/', 'scripts/assurance/'
                         'scripts/experiments/', 'experiments/oai-ngap-2026w13/', 'monitoring/', 'layer3-autonomous/', 'deploy/', 'usrp-gnb/',
                         '.github/')
 NON_PACKAGE_FILES = frozenset((
+    'scripts/layer3/install_local_protocol_observer.py', 'scripts/layer3/local_protocol_observer.py',
+    'scripts/layer3/native_packet_export.py',
     'README.md', 'INSTALLATION.md', '.gitignore', 'install.sh', 'uninstall.sh', 'deploy.sh', 'orchestrator.sh',
     'status.sh', 'bench-all-ran.sh', 'config/global.env.example', 'config/assurance-event.schema.json',
     'config/assurance-policies.json', 'osm-packages/README.md',
