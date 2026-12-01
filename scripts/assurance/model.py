@@ -89,3 +89,30 @@ def normalize(raw, now, *, simulation=False):
     # Source/fingerprint excluded so the same condition routed by two collectors deduplicates.
     alarm['delivery_id'] = digest([alarm['key'], at, status, safe])
     return alarm
+
+
+def alarm_information(alarm):
+    """Local TS 28.532 V16.6.0 11.2.1.1.3.3 projection, not a MnS binding.
+
+    Kubernetes names are NOT managed-object DNs. Local hypotheses are NOT
+    standardized probable causes. Missing mandatory mappings stay explicit.
+    """
+    cleared=alarm.get('state')=='CLEARED'
+    severity={'CRITICAL':'critical','MAJOR':'major','MINOR':'minor',
+              'WARNING':'warning','INFO':'indeterminate'}[alarm['severity']]
+    return {'alarmId':alarm['alarm_id'],'notificationId':alarm.get('notification_id'),'objectClass':None,'objectInstance':None,
+            'systemDN':None,'alarmType':None,'probableCause':None,
+            'specificProblem':alarm['alarm_type'],
+            'perceivedSeverity':'cleared' if cleared else severity,
+            'alarmRaisedTime':alarm.get('first_seen'),
+            'alarmChangedTime':alarm.get('severity_changed_at'),
+            'alarmClearedTime':alarm.get('cleared_at'),
+            'ackState':'acknowledged' if alarm.get('acknowledged') else 'unacknowledged',
+            'ackTime':alarm.get('ack_at'),'ackUserId':alarm.get('ack_actor'),
+            'localContext':{'key':alarm['key'],'resource':alarm['resource'],
+                            'provenance':alarm['provenance'],
+                            'incidentId':alarm.get('incident_id'),
+                            'correlationId':alarm['correlation_id']},
+            'mappingStatus':'INCOMPLETE_LOCAL_PROJECTION',
+            'missingMappings':['objectClass','objectInstance','systemDN','alarmType','probableCause']+
+                              ([] if alarm.get('notification_id') else ['notificationId'])}

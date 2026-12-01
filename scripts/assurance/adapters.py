@@ -39,6 +39,61 @@ class Prometheus:
                     'observed_at':at,'value':samples,'reason':None}
         except Exception:
             return unavailable('prometheus',at,'query failed; private details suppressed')
+    def latest_target_sample(self):
+        """Read the scrape value and its native timestamp in one query."""
+        at = self.clock()
+        try:
+            data = self.transport(self.url+'/api/v1/query?'+urllib.parse.urlencode({'query':'up[4s]'}))
+            if data.get('status') != 'success' or data['data']['resultType'] != 'matrix':
+                raise ValueError('Invalid scrape result')
+            row, = data['data']['result']
+            values = row['values']
+            if not 1 <= len(values) <= 16:
+                raise ValueError('Invalid scrape sample count')
+            points = [(timestamp(pair[0]), float(pair[1])) for pair in values]
+            if any(x[0] >= y[0] for x, y in zip(points, points[1:])):
+                raise ValueError('Unordered scrape samples')
+            sampled, value = points[-1]
+            if not 0 <= at-sampled <= 4 or value not in (0, 1):
+                raise ValueError('Invalid or stale scrape sample')
+            return {'source':'prometheus', 'provenance':'LIVE', 'observed_at':at,
+                    'value':[{'at':sampled, 'value':value, 'labels':row['metric']}]}
+        except Exception:
+            return unavailable('prometheus', at, 'Private scrape sample unavailable')
+
+    def latest_joint_scrape_sample(self):
+        """Read both automatic scrape series together and require an exact scrape timestamp."""
+        at = self.clock()
+        try:
+            expression = '{__name__=~"up|scrape_samples_scraped"}[4s]'
+            data = self.transport(self.url+'/api/v1/query?'+urllib.parse.urlencode({'query': expression}))
+            if data.get('status') != 'success' or data['data']['resultType'] != 'matrix':
+                raise ValueError('Invalid scrape matrix')
+            rows = data['data']['result']
+            if len(rows) != 2:
+                raise ValueError('Expected exactly one target for both scrape metrics')
+            samples = {}
+            for row in rows:
+                labels = dict(row['metric'])
+                metric = labels.pop('__name__')
+                values = row['values']
+                if metric not in ('up', 'scrape_samples_scraped') or metric in samples or not 1 <= len(values) <= 16:
+                    raise ValueError('Invalid scrape series')
+                points = [(timestamp(point[0]), float(point[1])) for point in values]
+                if any(x[0] >= y[0] for x, y in zip(points, points[1:])):
+                    raise ValueError('Unordered scrape series')
+                samples[metric] = (labels, *points[-1])
+            target, observed, up = samples['up']
+            count_target, count_at, count = samples['scrape_samples_scraped']
+            if (target != count_target or observed != count_at or not 0 <= at-observed <= 4 or
+                    up not in (0, 1) or not math.isfinite(count) or count < 0 or not count.is_integer()):
+                raise ValueError('Samples do not describe the same fresh scrape')
+            return {'source': 'prometheus', 'provenance': 'LIVE', 'observed_at': at,
+                    'value': [{'at': observed, 'value': up, 'sample_count': int(count),
+                               'labels': {'__name__': 'up', **target}}]}
+        except (AttributeError, KeyError, OSError, RuntimeError, TypeError, ValueError):
+            return unavailable('prometheus', at, 'Joint scrape sample unavailable')
+
     def health(self):
         # timestamp(up) exposes underlying sample time, unlike aggregation evaluation timestamps.
         result=self.query('timestamp(up)')

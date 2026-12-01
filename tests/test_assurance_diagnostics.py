@@ -23,6 +23,12 @@ def exited_by(pid, deadline):
     try:return bool(select.select([fd],[],[],max(0,deadline-time.monotonic()))[0]) and time.monotonic()<deadline
     finally:os.close(fd)
 
+def _terminated(pid):
+    # /proc may vanish between open and read with ENOENT or ESRCH.
+    try:return Path('/proc',str(pid),'stat').read_text().rsplit(')',1)[1].split()[0] in ('Z','X')
+    except (FileNotFoundError,ProcessLookupError):return True
+
+
 class DiagnosticTests(unittest.TestCase):
     def run_failure(self,code=None,command=None,**kwargs):
         reader=KubernetesReader({},'',**kwargs)
@@ -76,6 +82,41 @@ class DiagnosticTests(unittest.TestCase):
                 if pidfile.exists():break
             else:self.fail('descendant never started before the reader timeout')
             self.assertTrue(exited_by(int(pidfile.read_text()),started+15))  # sleeps 30 s unless killed
+    def test_cleanup_descendant_on_cancellation(self):
+        with tempfile.TemporaryDirectory() as folder:
+            pidfile=Path(folder)/'pid'
+            # Child readiness, not a fixed startup delay, establishes the process
+            # whose cleanup is being tested. Timeout behavior has separate tests.
+            child='import os,time,pathlib;pathlib.Path('+repr(str(pidfile))+').write_text(str(os.getpid()));time.sleep(30)'
+            code='import subprocess,sys,time\nsubprocess.Popen([sys.executable,"-I","-S","-c",'+repr(child)+'])\ntime.sleep(30)'
+            stop=threading.Event();ready=threading.Event();finished=threading.Event()
+            def cancel_when_ready():
+                deadline=time.monotonic()+3
+                while not finished.is_set() and time.monotonic()<deadline:
+                    if pidfile.is_file() and pidfile.read_text():
+                        ready.set();stop.set();return
+                    finished.wait(.01)
+                stop.set()
+            watcher=threading.Thread(target=cancel_when_ready)
+            watcher.start();reader=KubernetesReader({},'',timeout=5)
+            try:
+                with self.assertRaises(KubernetesReadError) as caught:
+                    reader.run_json([sys.executable,'-I','-S','-c',code],stop)
+            finally:
+                finished.set();watcher.join(3)
+            self.assertFalse(watcher.is_alive());self.assertTrue(ready.is_set(),'Owned child never reached readiness')
+            self.assertEqual(caught.exception.diagnostic['shutdown_reason'],'parent_cancellation')
+            pid=int(pidfile.read_text());deadline=time.monotonic()+1
+            while not _terminated(pid) and time.monotonic()<deadline:time.sleep(.01)
+            self.assertTrue(_terminated(pid), 'Owned test descendant survived bounded cleanup')
+    def test_termination_probe_handles_proc_exit_races(self):
+        for error in (ProcessLookupError(),FileNotFoundError()):
+            with patch.object(Path,'read_text',side_effect=error):self.assertTrue(_terminated(123))
+        for state in ('Z','X'):
+            with patch.object(Path,'read_text',return_value='123 (owned test) '+state+' 1 2'):
+                self.assertTrue(_terminated(123))
+    def test_termination_probe_rejects_live_process(self):
+        self.assertFalse(_terminated(os.getpid()))
     def test_trial_error_record_and_lock_release(self):
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder);store=Store(root/'assurance.sqlite')

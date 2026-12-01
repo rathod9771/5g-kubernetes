@@ -115,3 +115,35 @@ class Store:
                     return False
                 previous = r['hash']
             return True
+
+    def notifications(self, after=0, limit=100):
+        """Replay durable local notifications; cursor is the existing audit sequence.
+
+        No new queue/table, remote callbacks, implicit delivery acknowledgement or
+        retention eviction. Cursor and high water mark share one read snapshot.
+        """
+        if type(after) is not int or after<0 or type(limit) is not int or not 1<=limit<=200:
+            raise ValueError('Invalid bounded notification cursor')
+        with self.read() as db:
+            head=db.execute('SELECT COALESCE(MAX(seq),0) FROM audit').fetchone()[0]
+            if after>head:raise ValueError('Cursor is ahead of this journal')
+            rows=db.execute("SELECT seq,data FROM audit WHERE kind='management_notification' AND seq>? ORDER BY seq LIMIT ?",(after,limit+1)).fetchall()
+            more=len(rows)>limit;items=[{'cursor':r['seq'],**json.loads(r['data'])} for r in rows[:limit]]
+            return {'notifications':items,'nextCursor':items[-1]['cursor'] if more else head,
+                    'hasMore':more,'highWatermark':head,'delivery':'LOCAL_REPLAY_ONLY'}
+
+    @staticmethod
+    def notify(db, at, notification_type, object_id, information):
+        """Internal atomic local event; type names do not assert wire conformance."""
+        import uuid
+        nid=str(uuid.uuid4())
+        if 'alarmInformation' in information:
+            alarm={**information['alarmInformation'],'notificationId':nid}
+            alarm['missingMappings']=[v for v in alarm['missingMappings'] if v!='notificationId']
+            information={**information,'alarmInformation':alarm}
+        Store.record(db,at,'management_notification',nid,
+                     {'notificationId':nid,'notificationType':notification_type,
+                      'eventTime':timestamp(at),'localObjectId':object_id,
+                      'information':information,'interface':'LOCAL_NOT_MNS_IRP'})
+
+        return nid

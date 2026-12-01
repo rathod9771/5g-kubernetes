@@ -1,6 +1,6 @@
 """Event-driven alarm lifecycle and incident pipeline. No polling and no live mutations."""
 import uuid
-from .model import normalize, timestamp, identity, digest, SEVERITIES
+from .model import normalize, timestamp, identity, digest, SEVERITIES, alarm_information
 from .policy import Policy, SafetyValidator
 
 TRANSITIONS = {
@@ -33,7 +33,9 @@ class Correlator:
         return None
 
 class Engine:
-    def __init__(self, store, catalog, clock, *, simulation=False):
+    def __init__(self, store, catalog, clock, *, simulation=False, management=False):
+        if type(management) is not bool:raise ValueError("Explicit management opt-in required")
+        self.management=management
         self.store,self.catalog,self.clock,self.simulation = store,catalog,clock,simulation
         self.policy = Policy(catalog)
     def transition(self, db, incident, state, at):
@@ -42,6 +44,7 @@ class Engine:
         incident['state'] = state
         incident['timeline'].append({'at':at,'state':state})
         self.store.record(db,at,'incident_transition',incident['incident_id'],{'state':state})
+        self._notify(db,'localIncidentStateChanged',incident['incident_id'],{'state':state},at)
     def ingest(self, raw):
         now = timestamp(self.clock())
         event = normalize(raw, now, simulation=self.simulation)
@@ -82,10 +85,25 @@ class Engine:
                     alarm.update(state='CLEARED',resolved=True)
             elif old and not recurring:
                 alarm['state']='ACKNOWLEDGED' if alarm['acknowledged'] else 'UPDATED'
+            if self.management:
+                if recurring:
+                    alarm.update(cleared_at=None,severity_changed_at=None,ack_at=None,ack_actor=None)
+                elif old['severity']!=alarm['severity']:
+                    alarm['severity_changed_at']=event['timestamp']
+                if alarm['state']=='CLEARED' and (not old or old['state']!='CLEARED'):
+                    alarm['cleared_at']=event['timestamp']
             self.store.put(db,'alarm',alarm['key'],alarm)
             self.store.record(db,now,'alarm_observed',alarm['alarm_id'],
                 {'alarm_type':alarm['alarm_type'],'state':alarm['state'],'provenance':alarm['provenance'],'timestamp':event['timestamp']})
             self._analyze(db,alarm,now)
+            if self.management:
+                current=self.store.get(db,'alarm',alarm['key'])
+                kind=('notifyClearedAlarm' if current['state']=='CLEARED' and (not old or old['state']!='CLEARED') else
+                      'notifyNewAlarm' if recurring else
+                      'notifyChangedAlarm' if old and old['severity']!=current['severity'] else None)
+                if kind:
+                    current['notification_id']=self._notify(db,kind,alarm['alarm_id'],{'alarmInformation':alarm_information(current)},event['timestamp'])
+                    self.store.put(db,'alarm',current['key'],current)
             # Reassess dependent alarms when a root alarm appears or clears.
             for dependent in self.store.all(db,'alarm'):
                 if dependent['key']!=alarm['key']:
@@ -115,6 +133,8 @@ class Engine:
                             self.store.record(db,now,'action_cancelled',action['action_id'],{'reason':'condition cleared'})
             return
         eligible = ((rule['persistence']==0 or alarm.get('samples',1)>=2) and alarm['status']=='firing' and not alarm['stale'] and not alarm['flapping'] and not alarm['maintenance'] and not alarm['inhibited_by'] and now-alarm['condition_since']>=rule['persistence'])
+        if self.management and not self.store.get(db,'healing_function',alarm['alarm_type'],{'enabled':True})['enabled']:
+            eligible=False
         if not eligible:
             return
         if previous and previous['state']!='RESOLVED':
@@ -125,6 +145,7 @@ class Engine:
                 incident['source_alarms'].append(alarm['alarm_id'])
                 incident['severity']=min((incident['severity'],alarm['severity']),key=SEVERITIES.index)
                 self.store.record(db,now,'alarm_correlated',incident['incident_id'],{'alarm_id':alarm['alarm_id']})
+                self._notify(db,'localIncidentCorrelationChanged',incident['incident_id'],{'alarmIds':incident['source_alarms']},now)
                 self.store.put(db,'incident',incident['incident_id'],incident)
         else:
             incident={'incident_id':str(uuid.uuid4()),'correlation_id':alarm['correlation_id'],
@@ -144,6 +165,7 @@ class Engine:
             incident['proposed_action']=action_id
             self.store.put(db,'action',action_id,action)
             self.store.record(db,now,'action_proposed',action_id,{'action':decision['action'],'class':decision['class'],'provenance':alarm['provenance']})
+            self._notify(db,'localRecoveryActionProposed',action_id,{'incidentId':incident['incident_id'],'alarmIds':incident['source_alarms'],'execution':'DISABLED'},now)
             self.transition(db,incident,'APPROVAL_PENDING' if decision['class']=='C' else 'ESCALATED',now)
             self.store.put(db,'incident',incident['incident_id'],incident)
         alarm['incident_id']=incident['incident_id']
@@ -166,6 +188,7 @@ class Engine:
             self.store.record(db,self.clock(),'governance_changed','governance',value)
         return value
     def acknowledge(self, key, actor):
+        if self.management:return self.set_acknowledgement(key,True,actor)
         actor=identity(actor)
         with self.store.transaction() as db:
             alarm=self.store.get(db,'alarm',key)
@@ -196,6 +219,7 @@ class Engine:
             self.store.put(db,'incident',incident['incident_id'],incident)
             self.store.put(db,'action',action_id,action)
             self.store.record(db,self.clock(),'operator_decision',action_id,{'actor':identity(actor),'decision':decision})
+            self._notify(db,'localRecoveryDecision',action_id,{'decision':decision,'execution':'DISABLED'},self.clock())
             return action
     def validate_action(self, action_id, context):
         with self.store.transaction() as db:
@@ -205,3 +229,88 @@ class Engine:
             reasons=SafetyValidator().validate(action,context,**governance)
             self.store.record(db,self.clock(),'action_blocked',action_id,{'reasons':reasons})
             return reasons
+
+    def _notify(self, db, kind, key, information, at):
+        if not self.management:return
+        return self.store.notify(db,at,kind,key,information)
+
+    def _management_required(self):
+        if not self.management:raise PermissionError('Management extensions are disabled by default')
+
+    def alarm_list(self, *, after='', limit=100, state='all'):
+        """Bounded local alarm alignment, not a complete getAlarmList MnS binding."""
+        self._management_required()
+        filters={'all':lambda a:True,'active':lambda a:a['state']!='CLEARED',
+                 'activeAcknowledged':lambda a:a['state']!='CLEARED' and a['acknowledged'],
+                 'activeUnacknowledged':lambda a:a['state']!='CLEARED' and not a['acknowledged'],
+                 'clearedUnacknowledged':lambda a:a['state']=='CLEARED' and not a['acknowledged'],
+                 'unacknowledged':lambda a:not a['acknowledged']}
+        if state not in filters or type(limit) is not int or not 1<=limit<=200 or not isinstance(after,str) or len(after)>200:
+            raise ValueError('Invalid alarm-list query')
+        with self.store.read() as db:
+            rows=db.execute("SELECT id,data FROM objects WHERE kind='alarm' AND id>? ORDER BY id LIMIT ?",(after,limit+1)).fetchall()
+            import json
+            alarms=[json.loads(r['data']) for r in rows[:limit]]
+            return {'alarmInformationList':[alarm_information(a) for a in alarms if filters[state](a)],
+                    'hasMore':len(rows)>limit,'nextCursor':rows[limit-1]['id'] if len(rows)>limit else None,
+                    'scope':'LOCAL_INCOMPLETE_PROJECTION','pageConsistency':'ONE_READ_SNAPSHOT; concurrent changes require realignment'}
+
+    def set_acknowledgement(self, key, acknowledged, actor, perceived_severity=None):
+        self._management_required()
+        if type(acknowledged) is not bool:raise ValueError('Boolean acknowledgement required')
+        actor=identity(actor)
+        with self.store.transaction() as db:
+            a=self.store.get(db,'alarm',key)
+            if a is None:raise ValueError('Unknown alarm')
+            if perceived_severity is not None and perceived_severity!=alarm_information(a)['perceivedSeverity']:
+                raise ValueError('Acknowledgement severity changed')
+            if a['acknowledged']==acknowledged:return alarm_information(a)
+            at=timestamp(self.clock());a.update(acknowledged=acknowledged,ack_at=at,ack_actor=actor)
+            if a['state']!='CLEARED':a['state']='ACKNOWLEDGED' if acknowledged else 'UPDATED'
+            self.store.put(db,'alarm',key,a)
+            self.store.record(db,at,'alarm_acknowledged' if acknowledged else 'alarm_unacknowledged',a['alarm_id'],{'actor':actor})
+            a['notification_id']=self._notify(db,'notifyAckStateChanged',a['alarm_id'],{'alarmInformation':alarm_information(a)},at)
+            self.store.put(db,'alarm',key,a)
+            return alarm_information(a)
+
+    def function_status(self):
+        self._management_required()
+        with self.store.read() as db:
+            configured={f['policy']:f for f in self.store.all(db,'healing_function')}
+            return {'functions':[{'policy':name,'scope':'DETECTION_ANALYSIS_AND_PROPOSALS',
+                    'enabled':configured.get(name,{}).get('enabled',True),
+                    'revision':configured.get(name,{}).get('revision',0),
+                    'executionEnabled':False} for name in self.catalog],
+                    'productionExecutor':'DISABLED','managementInterface':'LOCAL_API_NOT_IRP'}
+
+    def set_function(self, policy, enabled, actor, expected_revision):
+        self._management_required()
+        if policy not in self.catalog or type(enabled) is not bool or type(expected_revision) is not int or expected_revision<0:
+            raise ValueError('Invalid policy control')
+        actor=identity(actor)
+        with self.store.transaction() as db:
+            old=self.store.get(db,'healing_function',policy,{'enabled':True,'revision':0})
+            if old['revision']!=expected_revision:raise ValueError('Stale function-control revision')
+            if old['enabled']==enabled:return old
+            at=timestamp(self.clock());value={'policy':policy,'enabled':enabled,'revision':old['revision']+1,'at':at,'actor':actor}
+            self.store.put(db,'healing_function',policy,value)
+            self.store.record(db,at,'healing_function_control',policy,value)
+            self._notify(db,'localFunctionStateChanged',policy,{'enabled':enabled,'revision':value['revision'],'executionEnabled':False},at)
+            return value
+
+    def recovery_report(self, action_id):
+        self._management_required()
+        with self.store.read() as db:
+            action=self.store.get(db,'action',action_id)
+            if action is None:raise ValueError('Unknown recovery action')
+            incident=self.store.get(db,'incident',action['incident_id'])
+            execution=self.store.get(db,'execution',action_id)
+            return {'actionId':action_id,'incidentId':incident['incident_id'],
+                    'alarmIds':incident['source_alarms'],'proposedAction':action['action'],
+                    'decisionStatus':action['status'],'incidentStatus':incident['state'],
+                    'executionStatus':execution['status'] if execution else 'NOT_EXECUTED',
+                    'resultProvenance':('SIMULATED' if execution.get('provenance')=='SIMULATED' else 'UNVERIFIED') if execution else 'NO_EXECUTION_EVIDENCE',
+                    'verification':incident.get('verification_evidence',{}),
+                    'outcome':execution['status'] if execution else 'NO_RECOVERY_EXECUTED',
+                    'operatorDecisions':incident.get('operator_decisions',[]),
+                    'productionExecutor':'DISABLED'}
