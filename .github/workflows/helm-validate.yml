@@ -24,12 +24,14 @@ jobs:
         with:
           version: 'v3.21.0'
       - name: Install offline test dependencies
-        run: python3 -m pip install -r ran-selector/requirements.txt
+        run: python3 -m pip install -r ran-selector/requirements.txt pytest==7.4.4
       # Tests supply approved synthetic image inputs, validate complete chart
       # roots and immutable OSM packages, and assert missing images fail closed.
       # Bare rendering without those inputs is intentionally rejected.
       - name: Regressions, simulations, Helm and OSM package validation
-        run: python3 -m unittest discover -s tests -p 'test_*.py'
+        run: |
+          python3 -m unittest discover -s tests -p 'test_*.py'
+          python3 -m pytest -q tests/test_private_target_alert.py
       - name: JavaScript syntax
         run: |
           node --check ran-selector/assurance.js
