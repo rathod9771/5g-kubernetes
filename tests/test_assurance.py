@@ -48,6 +48,25 @@ class AssuranceTests(unittest.TestCase):
         self.ingest(1,status='resolved');self.assertNotEqual(self.store.snapshot()['alarm'][0]['state'],'CLEARED')
         self.ingest(60,status='resolved');self.assertEqual(self.store.snapshot()['incident'][0]['state'],'RESOLVED')
         self.assertEqual(self.store.snapshot()['action'][0]['status'],'CANCELLED')
+    def test_f1_policy_holds_firing_and_clearance_for_full_windows(self):
+        self.event.update(alarm_type='F1AssociationLost', resource='cu/f1/du',
+                          observations={'pod_ready': True, 'f1_association': False})
+        self.ingest()
+        self.ingest(59)
+        self.assertFalse(self.store.snapshot()['incident'])
+        self.ingest(1)
+        snapshot = self.store.snapshot()
+        self.assertEqual(snapshot['alarm'][0]['severity'], 'MAJOR')
+        self.assertEqual(len(snapshot['incident']), 1)
+        self.assertEqual(snapshot['action'][0]['action'], 'investigate_f1')
+        self.assertEqual(snapshot['action'][0]['execution_status'], 'DISABLED')
+        recovered = {'pod_ready': True, 'f1_association': True}
+        self.ingest(1, status='resolved', observations=recovered)
+        self.ingest(59, status='resolved', observations=recovered)
+        self.assertNotEqual(self.store.snapshot()['alarm'][0]['state'], 'CLEARED')
+        self.ingest(1, status='resolved', observations=recovered)
+        self.assertEqual(self.store.snapshot()['incident'][0]['state'], 'RESOLVED')
+
     def test_flapping_suppression(self):
         for i in range(5):self.ingest(10,status='firing' if i%2==0 else 'resolved')
         self.ingest(60);self.assertTrue(self.store.snapshot()['alarm'][0]['flapping']);self.assertFalse(self.store.snapshot()['incident'])
@@ -165,7 +184,9 @@ class AssuranceTests(unittest.TestCase):
         self.assertFalse(created);self.assertEqual(entry['status'],'TIMEOUT_AMBIGUOUS')
         with self.assertRaises(PermissionError):journal.claim_simulated({**action,'action_id':'b'},self.now+20)
         with self.assertRaises(PermissionError):journal.claim_simulated({**action,'provenance':'LIVE'},self.now+700)
-        _,created=journal.claim_simulated({**action,'action_id':'b'},self.now+700);self.assertTrue(created)
+        # Expiry of cooldown cannot reconcile an ambiguous prior operation.
+        with self.assertRaises(PermissionError):journal.claim_simulated({**action,'action_id':'b'},self.now+700)
+        _,created=journal.claim_simulated({**action,'action_id':'b','service':'independent'},self.now+700);self.assertTrue(created)
     def test_optional_log_adapter_freshness_and_distinct_protocol_states(self):
         from datetime import datetime, timezone
         at=datetime.fromtimestamp(self.now,tz=timezone.utc).isoformat()
