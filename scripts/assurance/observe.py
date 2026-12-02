@@ -56,8 +56,54 @@ def collect(cfg, state, read_kubernetes, osm_reader, *, alertmanager_url=None,
         events.append({**common,'alarm_type':kind,'resource':pod['name'],'node':pod['node'] or 'unknown',
             'service':state['osm'].get('active_instance_id','unknown'),
             'status':'resolved' if pod['ready'] else 'firing','observations':{'pod_ready':pod['ready'],'resource_uid':pod['uid']}})
+    events.extend(observed_pod_events(telemetry, state, common))
     return telemetry,events
 
+
+
+def observed_pod_events(telemetry, state, common):
+    """Map *current, owned* pod observations to existing observe-only policies.
+
+    A partial/stale Kubernetes inventory cannot clear or raise an alarm.
+    Only labeled pods of the bound OSM instance are evaluated. Missing pods
+    and missing container status are UNKNOWN, not implicit healthy evidence.
+    """
+    snapshot = telemetry.get('kubernetes', {})
+    instance = state.get('osm', {}).get('active_instance_id')
+    if (snapshot.get('provenance') != 'LIVE' or snapshot.get('truncated') or
+            not isinstance(snapshot.get('value'), list) or
+            not isinstance(instance, str) or not instance):
+        return []
+    events = []
+    for pod in snapshot['value']:
+        if not isinstance(pod, dict):
+            continue
+        labels = pod.get('labels') or {}
+        if not isinstance(labels, dict):
+            continue
+        role = labels.get('component')
+        if role not in ('cu', 'du', 'fog') or labels.get('osm.etsi.org/ns-id') != instance:
+            continue
+        uid, name = pod.get('uid'), pod.get('name')
+        if not isinstance(uid, str) or not uid or not isinstance(name, str) or not name:
+            continue
+        base = {**common, 'source': 'kubernetes', 'resource': name + '/' + uid,
+                'node': pod.get('node') or 'unknown', 'service': instance}
+        if role in ('cu', 'du') and type(pod.get('ready')) is bool:
+            failing = not pod['ready']
+            events.append({**base, 'alarm_type': 'RANPodUnavailable',
+                'status': 'firing' if failing else 'resolved',
+                'observations': {'metric_present': True, 'service_degraded': failing,
+                                 'resource_uid': uid}})
+        # An absent containerStatuses array is not proof that a crash loop ended.
+        if (isinstance(pod.get('container_restarts'), dict) and
+                pod['container_restarts'] and type(pod.get('crash_loop')) is bool):
+            failing = pod['crash_loop']
+            events.append({**base, 'alarm_type': 'PodCrashLoop',
+                'status': 'firing' if failing else 'resolved',
+                'observations': {'metric_present': True, 'service_degraded': failing,
+                                 'resource_uid': uid}})
+    return events
 
 def monitoring_correlations(telemetry):
     """Group endpoint evidence without merging or renumbering durable incidents."""
