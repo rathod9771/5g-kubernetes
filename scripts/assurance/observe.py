@@ -87,7 +87,7 @@ def observed_pod_events(telemetry, state, common):
         uid, name = pod.get('uid'), pod.get('name')
         if not isinstance(uid, str) or not uid or not isinstance(name, str) or not name:
             continue
-        base = {**common, 'source': 'kubernetes', 'resource': name,
+        base = {**common, 'source': 'kubernetes', 'resource': name + '/' + uid,
                 'node': pod.get('node') or 'unknown', 'service': instance}
         if role in ('cu', 'du') and type(pod.get('ready')) is bool:
             failing = not pod['ready']
