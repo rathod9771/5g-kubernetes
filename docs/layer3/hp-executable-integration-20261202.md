@@ -72,10 +72,11 @@ subscriber data, runtime state and credentials are not published.
 
 No workflow, chart, image, OSM package or deployment manifest changes. Research
 branch pushes do not match the repository's production/onboarding triggers.
-The installer-target pull request runs the existing GitHub-hosted offline release
-validation; its attestation and release publication jobs cannot run for a pull
-request. The main-target pull request has no matching automatic workflow for this
-source-only scope. The GitHub API reported no branch-protection policy for either
+Both branch pushes and pull requests run the existing GitHub-hosted
+`Offline Project Validation` workflow (`helm-validate.yml`). The installer-target
+pull request additionally runs the existing offline release validation; its
+attestation and release publication jobs cannot run for a pull request. The OSM
+catalog preflight is manual-dispatch only and is not invoked. The GitHub API reported no branch-protection policy for either
 base at inspection time; this change nevertheless uses pull requests rather than
 direct base-branch pushes and does not merge them or alter protection settings.
 
