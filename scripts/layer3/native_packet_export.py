@@ -35,18 +35,23 @@ def project(element):
     return children
 
 
+def decode_capture(path, display_filter, *, timeout=3):
+    if not 0 < path.stat().st_size <= 2 * 1024 * 1024:
+        raise ValueError(f"Unexpected capture size: {path.name}")
+    data = subprocess.check_output(
+        ["tshark", "-n", "-r", str(path), "-Y", display_filter, "-T", "pdml"],
+        stderr=subprocess.DEVNULL, timeout=timeout,
+    )
+    rows = [project(packet) for packet in ET.fromstring(data)]
+    if not rows:
+        raise ValueError(f"No matching packets: {path.name}")
+    return rows
+
+
 def export_packets(trial, destination):
     for capture, display_filter in CAPTURES.items():
         path = trial / capture
-        if not 0 < path.stat().st_size <= 2 * 1024 * 1024:
-            raise ValueError(f"Unexpected capture size: {capture}")
-        data = subprocess.check_output(
-            ["tshark", "-n", "-r", str(path), "-Y", display_filter, "-T", "pdml"],
-            stderr=subprocess.DEVNULL, timeout=12,
-        )
-        rows = [project(packet) for packet in ET.fromstring(data)]
-        if not rows:
-            raise ValueError(f"No matching packets: {capture}")
+        rows = decode_capture(path, display_filter, timeout=12)
         with (destination / f"{path.stem}.json").open("x") as output:
             json.dump(rows, output, indent=2)
             output.write("\n")
