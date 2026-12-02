@@ -7,7 +7,7 @@ import time
 from .store import Store
 from .engine import Engine
 from .catalog import load_catalog
-from .simulation import run_all, run_scenario
+from .simulation import run_extended, run_scenario, scenario_inventory
 from .adapters import Kubernetes, OSM, Prometheus, service_health
 
 
@@ -57,14 +57,20 @@ def persist_collection(store,telemetry,events,clock=time.time):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--simulate',metavar='SCENARIO',help='all or one synthetic scenario')
+    parser.add_argument('--simulate',metavar='SCENARIO',help='all 23 scenarios or one synthetic scenario')
+    parser.add_argument('--list-scenarios',action='store_true',help='List the fixed offline synthetic inventory; no live reads')
     parser.add_argument('--observe-once',action='store_true',help='Read live APIs once; no remediation')
     parser.add_argument('--inspect-once',action='store_true',help='Read live APIs once without any journal write')
     parser.add_argument('--alertmanager-url',help='Explicit reviewed monitoring Alertmanager endpoint')
     parser.add_argument('--journal',help='Optional local journal for observe-once; no Kubernetes writes')
     args=parser.parse_args()
-    if sum(map(bool,(args.simulate,args.observe_once,args.inspect_once)))!=1:parser.error('Choose exactly one operation')
-    data=(run_all() if args.simulate=='all' else run_scenario(args.simulate)) if args.simulate else observe(inspect_only=args.inspect_once,alertmanager_url=args.alertmanager_url,journal_path=args.journal)
+    if sum(map(bool,(args.simulate,args.list_scenarios,args.observe_once,args.inspect_once)))!=1:parser.error('Choose exactly one operation')
+    if args.list_scenarios:
+        data=scenario_inventory()
+    elif args.simulate:
+        data=run_extended() if args.simulate=='all' else run_scenario(args.simulate)
+    else:
+        data=observe(inspect_only=args.inspect_once,alertmanager_url=args.alertmanager_url,journal_path=args.journal)
     print(json.dumps(data,indent=2))
 
 if __name__=='__main__':

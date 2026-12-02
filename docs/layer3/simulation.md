@@ -29,3 +29,35 @@ accepts only a fixed scenario name, not arbitrary network commands or resource p
 A synthetic verification pass proves decision-pipeline behavior only. It does not
 validate OSM healing, protocol recovery, resource capacity, rollback, UE continuity
 or emergency procedures on the installed network.
+
+
+## HP executable integration (2026-12-02)
+
+The original 16 traces and the seven previously offline-validated traces now share
+one executable inventory. Their alarm types and synthetic observations are unchanged.
+See [all 23 names and entry points](scenario-executable-inventory.json).
+
+```bash
+cd /home/rclab/5g-kubernetes
+PYTHONPATH=scripts python3 -B -m assurance.cli --list-scenarios
+PYTHONPATH=scripts python3 -B -m assurance.cli --simulate all
+PYTHONPATH=scripts python3 -B -m assurance.cli --simulate nas_auth_failure
+```
+
+`--simulate all` executes all 23 in separate temporary SQLite journals, not the
+installed observation journal. The library's existing `run_all()` keeps its
+16-case compatibility contract; `run_extended()` runs all 23. The authenticated
+existing `/api/assurance/simulate` route accepts each fixed name. API discovery
+and the dashboard derive their scenario count from this inventory.
+
+The seven added traces (`nas_auth_failure`, `pdu_failure`, `pfcp_failure`,
+`gtpu_interruption`, `sbi_timeout`, `disk_pressure`, `oom`) exercise existing
+policies with synthetic observations. In particular, `nas_auth_failure` uses
+`RANProtocolErrorRateHigh`; it is not an invented NAS-specific standardized
+alarm or proof of an authoritative authentication-failure detector.
+
+All 44 policies, persistence/clear thresholds, incident correlation, proposal
+logic, cooldown/quarantine and audit handling stay in the existing engine.
+Live monitoring remains observe-only. Missing telemetry stays UNKNOWN; these
+23 traces are not 23 live injectors. ProductionExecutor and LIVE_AUTO remain
+disabled. No services are installed, restarted or switched by these commands.
