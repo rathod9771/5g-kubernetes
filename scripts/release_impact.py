@@ -28,6 +28,8 @@ NON_PACKAGE_PREFIXES = ('docs/', 'tests/', 'ran-selector/', 'scripts/assurance/'
                         '.github/')
 NON_PACKAGE_FILES = frozenset((
     'scripts/layer3/native_packet_export.py',
+    'scripts/layer3/native_capture_health.py', 'scripts/layer3/native_overlap_evidence.py',
+    'scripts/layer3/native_probe_ledger.py',
     'README.md', 'INSTALLATION.md', '.gitignore', 'install.sh', 'uninstall.sh', 'deploy.sh', 'orchestrator.sh',
     'status.sh', 'bench-all-ran.sh', 'config/global.env.example', 'config/assurance-event.schema.json',
     'config/assurance-policies.json', 'osm-packages/README.md',
