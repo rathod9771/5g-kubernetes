@@ -10,7 +10,7 @@ from .engine import Engine
 from .catalog import load_catalog
 from .model import PROTECTED_NS
 from .private_target_alert import PrivateAlertRejected
-from .simulation import run_scenario, SCENARIOS
+from .simulation import run_scenario, ALL_SCENARIOS
 
 
 def register(app, cfg_loader, *, private_target_alert=None, private_recovery=None):
@@ -49,7 +49,8 @@ def register(app, cfg_loader, *, private_target_alert=None, private_recovery=Non
             alarm['stale']=now-alarm['last_seen']>e.catalog[alarm['alarm_type']]['max_age']
         out.update(live_auto_enabled=False,production_executor='DISABLED',protected_ns=sorted(PROTECTED_NS),
             emergency_3gpp='UNAVAILABLE: not end-to-end validated',
-            simulations=[s[0] for s in SCENARIOS],approval_enabled=bool(len(os.environ.get('L3_OPERATOR_TOKEN',''))>=32))
+            simulations=[s[0] for s in ALL_SCENARIOS],simulation_count=len(ALL_SCENARIOS),
+            alarm_policy_count=len(e.catalog),simulation_provenance='SIMULATED',approval_enabled=bool(len(os.environ.get('L3_OPERATOR_TOKEN',''))>=32))
         return jsonify(out)
     @bp.post('/api/assurance/webhook')
     def webhook():

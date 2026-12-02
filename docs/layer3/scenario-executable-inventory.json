@@ -1,0 +1,259 @@
+{
+  "count": 23,
+  "provenance": "SIMULATED",
+  "scenarios": [
+    {
+      "name": "du_failure",
+      "alarm_type": "DUUnavailable",
+      "provenance": "SIMULATED",
+      "source": "scripts/assurance/simulation.py",
+      "definition": "SCENARIOS",
+      "runner": "assurance.simulation.run_scenario",
+      "cli": "PYTHONPATH=scripts python3 -B -m assurance.cli --simulate du_failure",
+      "api": "POST /api/assurance/simulate (operator authenticated)",
+      "runtime_fault_injection": "NOT VALIDATED by this simulation"
+    },
+    {
+      "name": "cu_failure",
+      "alarm_type": "CUUnavailable",
+      "provenance": "SIMULATED",
+      "source": "scripts/assurance/simulation.py",
+      "definition": "SCENARIOS",
+      "runner": "assurance.simulation.run_scenario",
+      "cli": "PYTHONPATH=scripts python3 -B -m assurance.cli --simulate cu_failure",
+      "api": "POST /api/assurance/simulate (operator authenticated)",
+      "runtime_fault_injection": "NOT VALIDATED by this simulation"
+    },
+    {
+      "name": "f1_loss",
+      "alarm_type": "F1AssociationLost",
+      "provenance": "SIMULATED",
+      "source": "scripts/assurance/simulation.py",
+      "definition": "SCENARIOS",
+      "runner": "assurance.simulation.run_scenario",
+      "cli": "PYTHONPATH=scripts python3 -B -m assurance.cli --simulate f1_loss",
+      "api": "POST /api/assurance/simulate (operator authenticated)",
+      "runtime_fault_injection": "NOT VALIDATED by this simulation"
+    },
+    {
+      "name": "ngap_loss",
+      "alarm_type": "NGAPAssociationLost",
+      "provenance": "SIMULATED",
+      "source": "scripts/assurance/simulation.py",
+      "definition": "SCENARIOS",
+      "runner": "assurance.simulation.run_scenario",
+      "cli": "PYTHONPATH=scripts python3 -B -m assurance.cli --simulate ngap_loss",
+      "api": "POST /api/assurance/simulate (operator authenticated)",
+      "runtime_fault_injection": "NOT VALIDATED by this simulation"
+    },
+    {
+      "name": "amf_unavailable",
+      "alarm_type": "AMFUnavailable",
+      "provenance": "SIMULATED",
+      "source": "scripts/assurance/simulation.py",
+      "definition": "SCENARIOS",
+      "runner": "assurance.simulation.run_scenario",
+      "cli": "PYTHONPATH=scripts python3 -B -m assurance.cli --simulate amf_unavailable",
+      "api": "POST /api/assurance/simulate (operator authenticated)",
+      "runtime_fault_injection": "NOT VALIDATED by this simulation"
+    },
+    {
+      "name": "upf_unavailable",
+      "alarm_type": "UPFUnavailable",
+      "provenance": "SIMULATED",
+      "source": "scripts/assurance/simulation.py",
+      "definition": "SCENARIOS",
+      "runner": "assurance.simulation.run_scenario",
+      "cli": "PYTHONPATH=scripts python3 -B -m assurance.cli --simulate upf_unavailable",
+      "api": "POST /api/assurance/simulate (operator authenticated)",
+      "runtime_fault_injection": "NOT VALIDATED by this simulation"
+    },
+    {
+      "name": "cpu_overload",
+      "alarm_type": "HostCPUContentionHigh",
+      "provenance": "SIMULATED",
+      "source": "scripts/assurance/simulation.py",
+      "definition": "SCENARIOS",
+      "runner": "assurance.simulation.run_scenario",
+      "cli": "PYTHONPATH=scripts python3 -B -m assurance.cli --simulate cpu_overload",
+      "api": "POST /api/assurance/simulate (operator authenticated)",
+      "runtime_fault_injection": "NOT VALIDATED by this simulation"
+    },
+    {
+      "name": "memory_pressure",
+      "alarm_type": "KubernetesMemoryPressure",
+      "provenance": "SIMULATED",
+      "source": "scripts/assurance/simulation.py",
+      "definition": "SCENARIOS",
+      "runner": "assurance.simulation.run_scenario",
+      "cli": "PYTHONPATH=scripts python3 -B -m assurance.cli --simulate memory_pressure",
+      "api": "POST /api/assurance/simulate (operator authenticated)",
+      "runtime_fault_injection": "NOT VALIDATED by this simulation"
+    },
+    {
+      "name": "fog_latency",
+      "alarm_type": "FogProcessingLatencyHigh",
+      "provenance": "SIMULATED",
+      "source": "scripts/assurance/simulation.py",
+      "definition": "SCENARIOS",
+      "runner": "assurance.simulation.run_scenario",
+      "cli": "PYTHONPATH=scripts python3 -B -m assurance.cli --simulate fog_latency",
+      "api": "POST /api/assurance/simulate (operator authenticated)",
+      "runtime_fault_injection": "NOT VALIDATED by this simulation"
+    },
+    {
+      "name": "osm_failure",
+      "alarm_type": "OSMLifecycleOperationFailed",
+      "provenance": "SIMULATED",
+      "source": "scripts/assurance/simulation.py",
+      "definition": "SCENARIOS",
+      "runner": "assurance.simulation.run_scenario",
+      "cli": "PYTHONPATH=scripts python3 -B -m assurance.cli --simulate osm_failure",
+      "api": "POST /api/assurance/simulate (operator authenticated)",
+      "runtime_fault_injection": "NOT VALIDATED by this simulation"
+    },
+    {
+      "name": "monitoring_loss",
+      "alarm_type": "MonitoringPipelineDegraded",
+      "provenance": "SIMULATED",
+      "source": "scripts/assurance/simulation.py",
+      "definition": "SCENARIOS",
+      "runner": "assurance.simulation.run_scenario",
+      "cli": "PYTHONPATH=scripts python3 -B -m assurance.cli --simulate monitoring_loss",
+      "api": "POST /api/assurance/simulate (operator authenticated)",
+      "runtime_fault_injection": "NOT VALIDATED by this simulation"
+    },
+    {
+      "name": "node_failure",
+      "alarm_type": "KubernetesNodeNotReady",
+      "provenance": "SIMULATED",
+      "source": "scripts/assurance/simulation.py",
+      "definition": "SCENARIOS",
+      "runner": "assurance.simulation.run_scenario",
+      "cli": "PYTHONPATH=scripts python3 -B -m assurance.cli --simulate node_failure",
+      "api": "POST /api/assurance/simulate (operator authenticated)",
+      "runtime_fault_injection": "NOT VALIDATED by this simulation"
+    },
+    {
+      "name": "crash_loops",
+      "alarm_type": "PodCrashLoop",
+      "provenance": "SIMULATED",
+      "source": "scripts/assurance/simulation.py",
+      "definition": "SCENARIOS",
+      "runner": "assurance.simulation.run_scenario",
+      "cli": "PYTHONPATH=scripts python3 -B -m assurance.cli --simulate crash_loops",
+      "api": "POST /api/assurance/simulate (operator authenticated)",
+      "runtime_fault_injection": "NOT VALIDATED by this simulation"
+    },
+    {
+      "name": "network_congestion",
+      "alarm_type": "NetworkCongestion",
+      "provenance": "SIMULATED",
+      "source": "scripts/assurance/simulation.py",
+      "definition": "SCENARIOS",
+      "runner": "assurance.simulation.run_scenario",
+      "cli": "PYTHONPATH=scripts python3 -B -m assurance.cli --simulate network_congestion",
+      "api": "POST /api/assurance/simulate (operator authenticated)",
+      "runtime_fault_injection": "NOT VALIDATED by this simulation"
+    },
+    {
+      "name": "protected_emergency_policy",
+      "alarm_type": "EmergencyServiceProtection",
+      "provenance": "SIMULATED",
+      "source": "scripts/assurance/simulation.py",
+      "definition": "SCENARIOS",
+      "runner": "assurance.simulation.run_scenario",
+      "cli": "PYTHONPATH=scripts python3 -B -m assurance.cli --simulate protected_emergency_policy",
+      "api": "POST /api/assurance/simulate (operator authenticated)",
+      "runtime_fault_injection": "NOT VALIDATED by this simulation"
+    },
+    {
+      "name": "registration_failures",
+      "alarm_type": "UERegistrationFailureRateHigh",
+      "provenance": "SIMULATED",
+      "source": "scripts/assurance/simulation.py",
+      "definition": "SCENARIOS",
+      "runner": "assurance.simulation.run_scenario",
+      "cli": "PYTHONPATH=scripts python3 -B -m assurance.cli --simulate registration_failures",
+      "api": "POST /api/assurance/simulate (operator authenticated)",
+      "runtime_fault_injection": "NOT VALIDATED by this simulation"
+    },
+    {
+      "name": "nas_auth_failure",
+      "alarm_type": "RANProtocolErrorRateHigh",
+      "provenance": "SIMULATED",
+      "source": "scripts/assurance/simulation.py",
+      "definition": "EXTRA_SCENARIOS",
+      "runner": "assurance.simulation.run_scenario",
+      "cli": "PYTHONPATH=scripts python3 -B -m assurance.cli --simulate nas_auth_failure",
+      "api": "POST /api/assurance/simulate (operator authenticated)",
+      "runtime_fault_injection": "NOT VALIDATED by this simulation"
+    },
+    {
+      "name": "pdu_failure",
+      "alarm_type": "PDUSessionFailureRateHigh",
+      "provenance": "SIMULATED",
+      "source": "scripts/assurance/simulation.py",
+      "definition": "EXTRA_SCENARIOS",
+      "runner": "assurance.simulation.run_scenario",
+      "cli": "PYTHONPATH=scripts python3 -B -m assurance.cli --simulate pdu_failure",
+      "api": "POST /api/assurance/simulate (operator authenticated)",
+      "runtime_fault_injection": "NOT VALIDATED by this simulation"
+    },
+    {
+      "name": "pfcp_failure",
+      "alarm_type": "PFCPAssociationLost",
+      "provenance": "SIMULATED",
+      "source": "scripts/assurance/simulation.py",
+      "definition": "EXTRA_SCENARIOS",
+      "runner": "assurance.simulation.run_scenario",
+      "cli": "PYTHONPATH=scripts python3 -B -m assurance.cli --simulate pfcp_failure",
+      "api": "POST /api/assurance/simulate (operator authenticated)",
+      "runtime_fault_injection": "NOT VALIDATED by this simulation"
+    },
+    {
+      "name": "gtpu_interruption",
+      "alarm_type": "UPFUserPlaneDegraded",
+      "provenance": "SIMULATED",
+      "source": "scripts/assurance/simulation.py",
+      "definition": "EXTRA_SCENARIOS",
+      "runner": "assurance.simulation.run_scenario",
+      "cli": "PYTHONPATH=scripts python3 -B -m assurance.cli --simulate gtpu_interruption",
+      "api": "POST /api/assurance/simulate (operator authenticated)",
+      "runtime_fault_injection": "NOT VALIDATED by this simulation"
+    },
+    {
+      "name": "sbi_timeout",
+      "alarm_type": "SBIRequestFailureRateHigh",
+      "provenance": "SIMULATED",
+      "source": "scripts/assurance/simulation.py",
+      "definition": "EXTRA_SCENARIOS",
+      "runner": "assurance.simulation.run_scenario",
+      "cli": "PYTHONPATH=scripts python3 -B -m assurance.cli --simulate sbi_timeout",
+      "api": "POST /api/assurance/simulate (operator authenticated)",
+      "runtime_fault_injection": "NOT VALIDATED by this simulation"
+    },
+    {
+      "name": "disk_pressure",
+      "alarm_type": "KubernetesDiskPressure",
+      "provenance": "SIMULATED",
+      "source": "scripts/assurance/simulation.py",
+      "definition": "EXTRA_SCENARIOS",
+      "runner": "assurance.simulation.run_scenario",
+      "cli": "PYTHONPATH=scripts python3 -B -m assurance.cli --simulate disk_pressure",
+      "api": "POST /api/assurance/simulate (operator authenticated)",
+      "runtime_fault_injection": "NOT VALIDATED by this simulation"
+    },
+    {
+      "name": "oom",
+      "alarm_type": "ContainerOOMKilled",
+      "provenance": "SIMULATED",
+      "source": "scripts/assurance/simulation.py",
+      "definition": "EXTRA_SCENARIOS",
+      "runner": "assurance.simulation.run_scenario",
+      "cli": "PYTHONPATH=scripts python3 -B -m assurance.cli --simulate oom",
+      "api": "POST /api/assurance/simulate (operator authenticated)",
+      "runtime_fault_injection": "NOT VALIDATED by this simulation"
+    }
+  ]
+}
