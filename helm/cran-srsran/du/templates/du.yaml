@@ -20,7 +20,47 @@ data:
     done
     export CU_IP
 {{- else }}
-    export CU_IP=$(getent hosts {{ .Values.cuFullname }} | awk '{print $1}')
+    set -euo pipefail
+
+    MAX_ATTEMPTS=30
+    RETRY_SECONDS=2
+
+    valid_ipv4() {
+      local ip="$1" octet
+      local -a fields
+      [[ "$ip" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || return 1
+      IFS='.' read -r -a fields <<< "$ip"
+      (( ${#fields[@]} == 4 )) || return 1
+      for octet in "${fields[@]}"; do
+        (( 10#$octet <= 255 )) || return 1
+      done
+    }
+
+    resolve_peer_ipv4() {
+      local service="$1" role="$2" attempt candidate addresses
+      for (( attempt=1; attempt<=MAX_ATTEMPTS; attempt++ )); do
+        addresses="$(timeout -k 1s 5s getent ahostsv4 "$service" 2>/dev/null || true)"
+        while IFS= read -r candidate; do
+          if valid_ipv4 "$candidate"; then
+            printf 'PEER_ADDRESS_RESOLVED role=%s service=%s attempt=%s\n' "$role" "$service" "$attempt" >&2
+            printf '%s\n' "$candidate"
+            return 0
+          fi
+        done < <(printf '%s\n' "$addresses" | awk 'NF {print $1}')
+        printf 'PEER_ADDRESS_RESOLUTION_RETRY role=%s service=%s attempt=%s/%s\n' "$role" "$service" "$attempt" "$MAX_ATTEMPTS" >&2
+        if (( attempt < MAX_ATTEMPTS )); then
+          sleep "$RETRY_SECONDS"
+        fi
+      done
+      printf 'PEER_ADDRESS_RESOLUTION_FAILED role=%s service=%s attempts=%s\n' "$role" "$service" "$MAX_ATTEMPTS" >&2
+      return 75
+    }
+    if ! valid_ipv4 "$POD_IP"; then
+      printf 'POD_IP_INVALID role=DU\n' >&2
+      exit 78
+    fi
+    CU_IP="$(resolve_peer_ipv4 {{ .Values.cuFullname | quote }} DU)" || exit $?
+    export CU_IP
 {{- end }}
     echo "C-RAN DU starting: POD_IP=${POD_IP} CU_IP=${CU_IP}"
     mkdir -p /etc/srsran
@@ -42,6 +82,20 @@ data:
         - bind_addr: POD_IP
 {{- end }}
     cell_cfg:
+{{- if (.Values.validationRadio | default dict).enabled }}
+{{- if eq .Values.ranType "hcran" }}
+{{- fail "Native UE validation overlay is not qualified for H-CRAN" }}
+{{- end }}
+{{- if and .Values.radio (ne (int .Values.radio.channel_bandwidth_MHz) 20) }}
+{{- fail "Native UE validation overlay requires the verified 20 MHz radio" }}
+{{- end }}
+      # Tested n78 OAI NR UE capability; keep CSI/PUCCH configuration consistent.
+      csi:
+        csi_rs_enabled: false
+      pucch:
+        pucch_set1_format: 2
+        f2_or_f3_or_f4_nof_cell_res_csi: 0
+{{- end }}
       dl_arfcn: 632628
       band: 78
       channel_bandwidth_MHz: {{ if .Values.radio }}{{ .Values.radio.channel_bandwidth_MHz }}{{ else }}20{{ end }}
