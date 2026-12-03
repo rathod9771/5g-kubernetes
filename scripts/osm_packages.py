@@ -563,10 +563,29 @@ def check_helm(root, scenario, expected):
                     raise PackageError(f"{scenario['key']}: lost Pod-IP substitution fix")
                 if chart["kdu"] == "cu":
                     slice_marker = "sd: 66051" if scenario["implementation"] == "srsRAN" else "sd = 0x010203"
-                    if not any(command + " amf-ngap-stable" in config for command in ("getent hosts", "getent ahostsv4")) or slice_marker not in config:
+                    legacy_amf = any(
+                        command + " amf-ngap-stable" in config
+                        for command in ("getent hosts", "getent ahostsv4")
+                    )
+                    guarded_amf = (
+                        'resolve_peer_ipv4 "amf-ngap-stable" CU' in config
+                        and 'timeout -k 1s 5s getent ahostsv4 "$service"' in config
+                        and "PEER_ADDRESS_RESOLUTION_FAILED" in config
+                    )
+                    if not (legacy_amf or guarded_amf) or slice_marker not in config:
                         raise PackageError(f"{scenario['key']}: lost stable-AMF or slice fix")
-                if chart["kdu"] in ("du", "macro", "small") and not any(f"{command} {effective_values['cuFullname']}" in config for command in ("getent hosts", "getent ahostsv4")):
-                    raise PackageError(f"{scenario['key']}: DU discovery does not follow CU profile")
+                if chart["kdu"] in ("du", "macro", "small"):
+                    legacy_cu = any(
+                        f"{command} {effective_values['cuFullname']}" in config
+                        for command in ("getent hosts", "getent ahostsv4")
+                    )
+                    guarded_cu = (
+                        f'resolve_peer_ipv4 "{effective_values["cuFullname"]}" DU' in config
+                        and 'timeout -k 1s 5s getent ahostsv4 "$service"' in config
+                        and "PEER_ADDRESS_RESOLUTION_FAILED" in config
+                    )
+                    if not (legacy_cu or guarded_cu):
+                        raise PackageError(f"{scenario['key']}: DU discovery does not follow CU profile")
             for document in generated:
                 if document["kind"] == "Secret":
                     raise PackageError("Embedded Secret resources require external secret configuration")
