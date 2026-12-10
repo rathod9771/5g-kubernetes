@@ -98,9 +98,11 @@ class ChartTests(unittest.TestCase):
             self.assertEqual(pod['spec']['containers'][0]['image'], 'oaisoftwarealliance/oai-gnb:' + tag)
             self.assertNotIn('e2_agent', result.stdout)
             if role == 'cu':
-                self.assertIn('getent hosts amf-ngap-stable', result.stdout)
+                self.assertIn('getent ahostsv4 "amf-ngap-stable"', result.stdout)
+                self.assertIn('Dependency discovery timeout', result.stdout)
             else:
-                self.assertIn('getent hosts oran-oai-cu', result.stdout)
+                self.assertIn('getent ahostsv4 "oran-oai-cu"', result.stdout)
+                self.assertIn('Dependency discovery timeout', result.stdout)
                 self.assertIn('--rfsim', result.stdout)
 
     def test_e2_isolated_plugins_and_resources_use_approved_images(self):
