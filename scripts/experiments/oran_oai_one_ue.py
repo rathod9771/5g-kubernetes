@@ -12,6 +12,22 @@ import pathlib
 import re
 import os
 import sys
+import yaml
+
+
+def align_core_session(directory):
+    """Align the isolated IPv4 pool, DNN and SMF advertisement with the test SIM."""
+    for nf in ("smf", "upf"):
+        path = pathlib.Path(directory) / (nf + ".yaml")
+        obj = yaml.safe_load(path.read_text())
+        section = obj[nf]
+        section["session"] = [{"subnet": "10.45.0.1/16", "dnn": "internet"}]
+        if nf == "smf":
+            section["info"] = [{"s_nssai": [{"sst": 1, "sd": "010203", "dnn": ["internet"]}],
+                                "tai": [{"plmn_id": {"mcc": "208", "mnc": "93"}, "tac": 1}]}]
+        else:
+            section["session"][0]["dev"] = "ogstun"
+        path.write_text(yaml.safe_dump(obj, sort_keys=False))
 
 
 def build(opts):
@@ -23,6 +39,15 @@ def build(opts):
     import run_ue_registration as old
     old.CORE_IMAGE = opts.core_image
     old.MONGO_IMAGE = opts.mongo_image
+    # Reuse the frozen bootstrap, but align the extracted 2.7.2 config
+    # immediately after the original core-config generator and before launch.
+    original_sh = old.sh
+    def sh_with_core_alignment(*args, **kwargs):
+        out = original_sh(*args, **kwargs)
+        if len(args) > 3 and str(args[1]).endswith("/core_config.py") and "--directory" in args:
+            align_core_session(args[args.index("--directory") + 1])
+        return out
+    old.sh = sh_with_core_alignment
 
     # The original Stage4K harness is a disposable Docker-only runner.
     # Use a unique O-RAN prefix and keep the same isolated test subnet so
@@ -35,6 +60,33 @@ def build(opts):
         raise RuntimeError("Frozen GTP packet observer addresses changed")
 
     class ORANOneUE(old.Probe):
+        def bootstrap(self):
+            super().bootstrap()
+            # A running supervisor alone does not establish NF readiness.
+            nfs = ("nrfd", "scpd", "ausfd", "udmd", "udrd", "nssfd", "pcfd", "bsfd", "smfd", "upfd", "amfd")
+            for nf in nfs:
+                old.sh("docker", "exec", old.name("core"), "/bin/sh", "-ec",
+                       "for p in /proc/[0-9]*/comm; do read -r n < \"$p\" || continue; "
+                       "if [ \"$n\" = \"open5gs-" + nf + "\" ]; then exit 0; fi; done; exit 1")
+            print("All eleven isolated 5GC daemon processes present", flush=True)
+
+        def wait_log(self, label, item, pattern, timeout, others):
+            # Preserve relevant protocol diagnostics before frozen harness cleanup.
+            try:
+                return super().wait_log(label, item, pattern, timeout, others)
+            except Exception:
+                if label in ("T9-real-NAS-RegistrationAccept", "T10-real-PDU-SessionEstablishmentAccept"):
+                    for peer in ("ue", "cu", "core"):
+                        raw = self.core_logs() if peer == "core" else self.logs(peer)
+                        for value in old.SIM.values():
+                            raw = raw.replace(value, "[SYNTH]")
+                            raw = re.sub(re.escape(value), "[SYNTH]", raw, flags=re.I)
+                        selected = [line for line in raw.splitlines() if re.search(
+                            r"registration|pdu.session|NSSAI|DNN|PFCP|SMContext|Nsmf|Nudm|reject|fail|error|warn|association|subscription|\[smf\]|\[upf\]",
+                            line, re.I)]
+                        print(peer + " redacted protocol diagnostics:\n" + "\n".join(selected[-120:])[-16000:], flush=True)
+                raise
+
         def ran(self):
             rendered = pathlib.Path(self.opts.rendered)
             cu_map = old.configmap(rendered / "cu.yaml", "ConfigMap",
