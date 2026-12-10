@@ -516,6 +516,14 @@ def render(chart_path, release, values=()):
     return documents
 
 
+def has_discovery_endpoint(config, endpoint):
+    """Recognize an exact literal getent argument, including shell quoting."""
+    target = re.escape(endpoint)
+    argument = r'(?:' + target + r'|"' + target + r'"|\x27' + target + r'\x27)'
+    return re.search(r'(?:^|[\s(])getent[ \t]+(?:hosts|ahostsv4)[ \t]+'
+                     + argument + r'(?=$|[\s|);&])', config, re.MULTILINE) is not None
+
+
 def check_helm(root, scenario, expected):
     """Prove that baking profiles preserves canonical rendered objects and fixes."""
     knf = scenario["knf_package"]
@@ -563,9 +571,9 @@ def check_helm(root, scenario, expected):
                     raise PackageError(f"{scenario['key']}: lost Pod-IP substitution fix")
                 if chart["kdu"] == "cu":
                     slice_marker = "sd: 66051" if scenario["implementation"] == "srsRAN" else "sd = 0x010203"
-                    if not any(command + " amf-ngap-stable" in config for command in ("getent hosts", "getent ahostsv4")) or slice_marker not in config:
+                    if not has_discovery_endpoint(config, "amf-ngap-stable") or slice_marker not in config:
                         raise PackageError(f"{scenario['key']}: lost stable-AMF or slice fix")
-                if chart["kdu"] in ("du", "macro", "small") and not any(f"{command} {effective_values['cuFullname']}" in config for command in ("getent hosts", "getent ahostsv4")):
+                if chart["kdu"] in ("du", "macro", "small") and not has_discovery_endpoint(config, effective_values["cuFullname"]):
                     raise PackageError(f"{scenario['key']}: DU discovery does not follow CU profile")
             for document in generated:
                 if document["kind"] == "Secret":

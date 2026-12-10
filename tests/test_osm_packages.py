@@ -19,6 +19,24 @@ import osm_packages as packages
 from scenario_registry import RegistryError, dashboard_scenarios, load_registry, select_scenarios
 
 
+class DiscoveryEndpointTests(unittest.TestCase):
+    def test_exact_quoted_and_unquoted_endpoints(self):
+        for endpoint in ("amf-ngap-stable", "oran-oai-cu"):
+            for command in ("hosts", "ahostsv4"):
+                for literal in (endpoint, '"' + endpoint + '"', "'" + endpoint + "'"):
+                    with self.subTest(endpoint=endpoint, command=command, literal=literal):
+                        config = "IP=$(timeout 5 getent " + command + " " + literal + " | awk 'NR==1{print $1}')"
+                        self.assertTrue(packages.has_discovery_endpoint(config, endpoint))
+
+    def test_wrong_or_extended_endpoints_rejected(self):
+        for literal in ("wrong-amf", "amf-ngap-stable-extra", '"amf-ngap-stable-extra"',
+                        '"amf-ngap-stable"suffix', "amf-ngap-stable.example",
+                        '"amf-ngap-stable$SUFFIX"', "$AMF_HOST"):
+            with self.subTest(literal=literal):
+                self.assertFalse(packages.has_discovery_endpoint(
+                    "getent ahostsv4 " + literal + " | awk '{print $1}'", "amf-ngap-stable"))
+
+
 class PackageTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
