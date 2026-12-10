@@ -17,7 +17,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     for key in ("baseline", "rendered", "output", "cu-image", "du-image", "ue-image", "core-image", "mongo-image", "ric-binary", "xapp-kpm"):
         p.add_argument("--"+key, required=True)
-    p.add_argument('--e2-role', choices=('cu','du'), required=True)
+    p.add_argument('--e2-role', choices=('cu','du','both'), required=True)
     a = p.parse_args()
     if os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
         p.error("Disposable GitHub-hosted runner required")
@@ -30,7 +30,7 @@ def main():
         # Reproduce the actual chart init-container plugin mount for both agents.
         if args[:3] == ("docker", "run", "-d") and "--name" in args and "--entrypoint" in args:
             name = args[args.index("--name")+1]
-            if name == old.name("cu" if a.e2_role == "cu" else "macro"):
+            if name in ([old.name("cu"),old.name("macro")] if a.e2_role == "both" else [old.name("cu" if a.e2_role == "cu" else "macro")]):
                 role = "cu" if name == old.name("cu") else "du"
                 sm = base.priv/(role+"-sm")
                 sm.mkdir(mode=0o755)
@@ -80,7 +80,7 @@ def main():
             while time.monotonic()<deadline:
                 self.check_ric()
                 proof = {role:parse_e2_setup_sctp(self.out/"e2.pcap",old.IPS[peer],RIC_IP)
-                         for role,peer in ((a.e2_role,"cu" if a.e2_role == "cu" else "macro"),)}
+                         for role,peer in ((("cu","cu"),("du","macro")) if a.e2_role == "both" else ((a.e2_role,"cu" if a.e2_role == "cu" else "macro"),))}
                 if all(v["e2_setup_requests"] and v["e2_setup_responses"] and
                        min(x["frame"] for x in v["e2_setup_requests"]) < min(x["frame"] for x in v["e2_setup_responses"])
                        for v in proof.values()):
@@ -112,14 +112,15 @@ def main():
             self.check_ric()
             self.demand("core","cu","macro","ue")
             match = re.search(r"48 packets transmitted,\s*(\d+) (?:packets )?received",traffic)
-            if x.returncode or subs < 1 or inds < 3 or not match or int(match.group(1)) < 1:
+            required_subs = 3 if a.e2_role == "both" else 1
+            if x.returncode or subs < required_subs or inds < 3 or not match or int(match.group(1)) != 48:
                 raise RuntimeError(f"KPM gate failed: xApp={x.returncode}, subscriptions={subs}, indications={inds}, traffic={traffic[-500:]}")
             self.record("KPM-live-UE-indications","PASS",subscriptions=subs,indications=inds)
             result = {"scenario":"oran-oai","status":"KPM_LIVE_UE_INDICATIONS_PASS",
                       "source_sha":os.getenv("GITHUB_SHA"),"ue_count":1,
                       "e2_role":a.e2_role,"e2_setup_selected_role":True,"ric_e2ap_version":"V3","ric_kpm_version":"V3.00","kpm_subscription_responses":subs,
                       "kpm_indication_callbacks":inds,"active_ping_replies":int(match.group(1)),
-                      "scope":"one synthetic UE with real PDU and bidirectional GTP-U, selected-node KPM callbacks",
+                      "scope":"one synthetic UE with real PDU and bidirectional GTP-U, KPM callbacks; aggregate count when both nodes enabled",
                       "not_run":["RC control effect","all measurement types","Kubernetes","OSM"],"production_decision":"NO_GO"}
             (self.out/"kpm-receipt.json").write_text(json.dumps(result,indent=2)+"\n")
             print(json.dumps(result),flush=True)
