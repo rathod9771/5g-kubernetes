@@ -117,7 +117,7 @@ def main():
             self.record("KPM-live-UE-indications","PASS",subscriptions=subs,indications=inds)
             result = {"scenario":"oran-oai","status":"KPM_LIVE_UE_INDICATIONS_PASS",
                       "source_sha":os.getenv("GITHUB_SHA"),"ue_count":1,
-                      "e2_role":a.e2_role,"e2_setup_selected_role":True,"kpm_subscription_responses":subs,
+                      "e2_role":a.e2_role,"e2_setup_selected_role":True,"ric_e2ap_version":"V3","ric_kpm_version":"V3.00","kpm_subscription_responses":subs,
                       "kpm_indication_callbacks":inds,"active_ping_replies":int(match.group(1)),
                       "scope":"one synthetic UE with real PDU and bidirectional GTP-U, selected-node KPM callbacks",
                       "not_run":["RC control effect","all measurement types","Kubernetes","OSM"],"production_decision":"NO_GO"}
