@@ -200,8 +200,23 @@ class APITests(unittest.TestCase):
             self.assertEqual(future.result()[0], 200)
 
     def test_counters_are_exact_under_concurrent_processing(self):
+        results = []
+        # Exercise three simultaneous requests per wave, below the four-slot
+        # admission limit. An HTTP response can reach the client just before
+        # the worker finally releases its slot. Do not accidentally test
+        # admission overload by launching the next wave during that interval.
         with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
-            results=list(pool.map(lambda _:self.request('/process', b'{"values":[1,2]}'), range(30)))
+            for _ in range(10):
+                results.extend(pool.map(lambda _:self.request('/process', b'{"values":[1,2]}'), range(3)))
+                deadline = time.monotonic() + 3
+                while True:
+                    with self.server.active_lock:
+                        idle = not self.server.active
+                    if idle:
+                        break
+                    self.assertLess(time.monotonic(), deadline, 'HTTP workers did not drain')
+                    time.sleep(.005)
+        self.assertEqual(len(results), 30)
         self.assertTrue(all(r[0]==200 for r in results))
         values=dict(line.split() for line in self.request('/metrics')[1].splitlines() if not line.startswith('#'))
         self.assertEqual(values['fog_processed_values_total'], '60')

@@ -63,6 +63,14 @@ def render_config(path, implementation, role):
         cfg["cu_up"]["ngu"] = {"socket": [{"bind_addr": "127.0.3.1"}]}
     return yaml.safe_dump(cfg, sort_keys=False)
 
+def config_target(implementation, role):
+    if role in ("nrf", "amf") or implementation == "srsran":
+        return "/tmp/ran-config.yaml"
+    if implementation == "oai" and role in ("cu", "du"):
+        return "/tmp/ran-config.conf"
+    raise ValueError("Unknown implementation or role")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--implementation", choices=["oai", "srsran"], required=True)
@@ -85,7 +93,7 @@ def main():
     def launch(role, image, entry, args, cfg):
         name = NET + "-" + role
         run("docker", "run", "-d", "--pull=never", "--name", name, "--network", NET,
-            "--ip", IP[role], "--memory", "3g", "-v", str(cfg) + ":/tmp/ran-config.yaml:ro",
+            "--ip", IP[role], "--memory", "3g", "-v", str(cfg) + ":" + config_target(a.implementation, role) + ":ro",
             "--entrypoint", entry, image, *args)
         names.append(name)
     def live():
@@ -130,10 +138,10 @@ def main():
                 stage = role.upper()+"_START"
                 if a.implementation == "srsran":
                     entry = "/usr/local/bin/srs"+role
-                    args = ["-c", "/tmp/ran-config.yaml"]
+                    args = ["-c", config_target(a.implementation, role)]
                 else:
                     entry = "/opt/oai-gnb/bin/nr-softmodem"
-                    args = ["-O", "/tmp/ran-config.yaml"] + (["--rfsim"] if role == "du" else [])
+                    args = ["-O", config_target(a.implementation, role)] + (["--rfsim"] if role == "du" else [])
                 launch(role, image, entry, args, private/(role+".conf"))
                 time.sleep(5)
                 live()
