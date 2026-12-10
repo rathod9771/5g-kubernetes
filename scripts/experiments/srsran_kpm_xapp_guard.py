@@ -25,6 +25,31 @@ def patch(raw):
     if raw.count(unit) != 2:
         raise RuntimeError("Pinned measurement-unit handlers changed")
     raw = raw.replace(unit, unit + '\n  if (name_unit == NULL) name_unit = "";')
+    # GDB in run 48532933658 proves the crash is gen_kpm_subs, not
+    # the measurement callback: the upstream table has NULL entries.
+    # This qualification deliberately selects only advertised Style 1.
+    subscription = "      kpm_sub_data_t kpm_sub = gen_kpm_subs(&n->rf[idx].defn.kpm, report_item);"
+    if raw.count(subscription) != 1:
+        raise RuntimeError("Pinned subscription loop changed")
+    selection = """      unsigned style = (unsigned)report_item->report_style_type;
+      if (style >= END_RIC_SERVICE_REPORT ||
+          get_kpm_act_def[style] != fill_report_style_1 ||
+          report_item->act_def_format_type != FORMAT_1_ACTION_DEFINITION) {
+        printf("KPM_SKIP_REPORT_STYLE_ENUM %u\\n", style);
+        continue;
+      }
+      printf("KPM_SELECTED_REPORT_STYLE_1\\n");
+""" + subscription
+    raw = raw.replace(subscription, selection, 1)
+    # Guard the measurement array before indexing, including optional fields.
+    record = "        const meas_record_lst_t record_item = data_item.meas_record_lst[i + z];"
+    if raw.count(record) != 1:
+        raise RuntimeError("Pinned measurement record indexing changed")
+    raw = raw.replace(record, """        if (i + z >= data_item.meas_record_len) {
+          printf("KPM_MISSING_RECORD\\n");
+          continue;
+        }
+""" + record, 1)
     return raw
 
 def main():
