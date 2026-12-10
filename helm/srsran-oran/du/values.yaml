@@ -1,0 +1,7 @@
+# Supply the approved image reference from config/reference-versions.json.
+image: {}
+cuFullname: srsran-cu
+e2:
+  enabled: false
+  ricAddress: ""
+  rcEnabled: false

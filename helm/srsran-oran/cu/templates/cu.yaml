@@ -1,3 +1,14 @@
+{{- if .Values.e2.enabled -}}
+{{- $address := required "E2 needs the actual RIC IPv4 address" .Values.e2.ricAddress -}}
+{{- if not (regexMatch "^([0-9]{1,3}\\.){3}[0-9]{1,3}$" $address) -}}
+{{- fail "E2 RIC address must be IPv4" -}}
+{{- end -}}
+{{- range splitList "." $address -}}
+{{- if or (gt (int .) 255) (and (gt (len .) 1) (hasPrefix "0" .)) -}}
+{{- fail "Invalid E2 RIC IPv4 octet" -}}
+{{- end -}}
+{{- end -}}
+{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -5,13 +16,30 @@ metadata:
 data:
   cu-init.sh: |
     #!/bin/bash
-    export POD_IP=$(awk 'END{print $1}' /etc/hosts)
-    export AMF_IP=$(getent hosts open5gs-amf-ngap | awk '{print $1}')
+    set -eu
+    : "${POD_IP:?Pod IP unavailable}"
+    deadline=$((SECONDS + 120))
+    while :; do
+      AMF_IP=$(timeout 5 getent ahostsv4 {{ .Values.amf.address | quote }} | awk 'NR==1{print $1}')
+      [ -n "${AMF_IP}" ] && break
+      if [ "$SECONDS" -ge "$deadline" ]; then
+        echo "Dependency discovery timeout" >&2
+        exit 1
+      fi
+      sleep 1
+    done
+    export AMF_IP
     echo "CU starting: POD_IP=${POD_IP} AMF_IP=${AMF_IP}"
     mkdir -p /etc/srsran
     sed -e "s|AMF_IP|${AMF_IP}|g" -e "s|POD_IP|${POD_IP}|g" /mnt/srsran/cu.yml > /etc/srsran/cu.yml
     exec srscu -c /etc/srsran/cu.yml
   cu.yml: |
+    cu_up:
+      f1u:
+        bind_port: 2152
+        peer_port: 2152
+        socket:
+          - bind_addr: POD_IP
     cu_cp:
       f1ap:
         bind_addr: POD_IP
@@ -25,9 +53,22 @@ data:
                 tai_slice_support_list:
                   - sst: 1
                     sd: 66051
+{{- if .Values.e2.enabled }}
+    e2:
+      enable_cu_cp_e2: true
+      enable_cu_up_e2: false
+      addr: {{ required "e2.ricAddress is required for E2" .Values.e2.ricAddress | quote }}
+      port: 36421
+      bind_addr: POD_IP
+      e2sm_kpm_enabled: true
+      e2sm_rc_enabled: {{ .Values.e2.rcEnabled }}
+    pcap:
+      e2ap_enable: true
+      e2ap_cu_cp_filename: /tmp/cu-e2ap.pcap
+{{- end }}
     log:
       filename: /tmp/cu.log
-      all_level: warning
+      all_level: info
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -48,11 +89,19 @@ spec:
         app: srsran-cu
         ran-type: oran
         component: cu
+      annotations:
+        sidecar.istio.io/inject: "false"
+        checksum/config: {{ toYaml .Values | sha256sum | quote }}
     spec:
       containers:
       - name: cu
-        image: ghcr.io/herlesupreeth/docker_srsran:master
-        imagePullPolicy: IfNotPresent
+        image: {{ required "Supply approved srsRAN image reference" .Values.image.reference | quote }}
+        imagePullPolicy: {{ required "Supply approved srsRAN pull policy" .Values.image.pullPolicy }}
+        env:
+        - name: POD_IP
+          valueFrom:
+            fieldRef:
+              fieldPath: status.podIP
         securityContext:
           privileged: true
         command: ["bash", "/mnt/srsran/cu-init.sh"]
@@ -81,3 +130,7 @@ spec:
     port: 38472
     targetPort: 38472
     protocol: SCTP
+  - name: f1u
+    port: 2152
+    targetPort: 2152
+    protocol: UDP

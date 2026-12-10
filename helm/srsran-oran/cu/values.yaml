@@ -1,0 +1,8 @@
+# Supply the approved image reference from config/reference-versions.json.
+image: {}
+amf:
+  address: amf-ngap-stable
+e2:
+  enabled: false
+  ricAddress: ""
+  rcEnabled: false

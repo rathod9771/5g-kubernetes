@@ -16,8 +16,19 @@ metadata:
 data:
   du-init.sh: |
     #!/bin/bash
-    export POD_IP=$(awk 'END{print $1}' /etc/hosts)
-    export CU_IP=$(getent hosts {{ .Values.cuFullname }} | awk '{print $1}')
+    set -eu
+    : "${POD_IP:?Pod IP unavailable}"
+    deadline=$((SECONDS + 120))
+    while :; do
+      CU_IP=$(timeout 5 getent ahostsv4 {{ .Values.cuFullname | quote }} | awk 'NR==1{print $1}')
+      [ -n "${CU_IP}" ] && break
+      if [ "$SECONDS" -ge "$deadline" ]; then
+        echo "Dependency discovery timeout" >&2
+        exit 1
+      fi
+      sleep 1
+    done
+    export CU_IP
     echo "OAI DU (O-RAN, rf.mode={{ .Values.rf.mode }}): POD_IP=${POD_IP} CU_IP=${CU_IP}"
     mkdir -p /tmp/conf
     sed -e "s|CU_IP|${CU_IP}|g" -e "s|POD_IP|${POD_IP}|g" /opt/oai-gnb/etc/gnb.conf > /tmp/conf/du.conf
@@ -239,6 +250,11 @@ spec:
 {{- end }}
       containers:
       - name: du
+        env:
+        - name: POD_IP
+          valueFrom:
+            fieldRef:
+              fieldPath: status.podIP
         image: {{ required "Supply approved image values with scripts/runtime_images.py" .Values.image.reference | quote }}
         imagePullPolicy: {{ .Values.image.pullPolicy }}
         securityContext:

@@ -1,0 +1,5 @@
+# Isolated E2/KPM profile; provide actual RIC IPv4 separately.
+e2:
+  enabled: true
+  ricAddress: ""
+  rcEnabled: false
