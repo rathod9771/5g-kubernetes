@@ -35,13 +35,21 @@ def main():
             ids = {peer: old.sh("docker","inspect","--format","{{.Id}} {{.State.Pid}} {{.RestartCount}}",old.name(peer)).strip()
                    for peer in ("cu","macro","core","ue")}
             pid=int(ids["core"].split()[1])
-            target=Path(f"/proc/{pid}/ns/net")
-            # Never run a firewall command in the runner's network namespace.
+            if pid <= 1:
+                raise RuntimeError("Invalid core container PID")
+            target=f"/proc/{pid}/ns/net"
+            # Privileged namespace inspection is required for root-owned containers.
+            ns=old.sh("sudo","-n","stat","-Lc","%i",target).strip()
+            host_ns=old.sh("sudo","-n","stat","-Lc","%i","/proc/1/ns/net").strip()
+            if not ns.isdecimal() or not host_ns.isdecimal() or ns==host_ns:
+                raise RuntimeError("Core namespace not isolated")
             def firewall(*args):
-                live=old.sh("docker","inspect","--format","{{.State.Pid}}",old.name("core")).strip()
-                if live!=str(pid) or not target.exists() or target.stat().st_ino==Path("/proc/self/ns/net").stat().st_ino:
-                    raise RuntimeError("Core network namespace identity changed or not isolated")
-                return old.sh("sudo","-n","nsenter","-t",str(pid),"-n","iptables","-w","5",*args)
+                live=old.sh("docker","inspect","--format","{{.Id}} {{.State.Pid}} {{.RestartCount}}",old.name("core")).strip()
+                if live!=ids["core"]:
+                    raise RuntimeError("Core container identity changed")
+                return old.sh("sudo","-n","nsenter","--net="+target,"/bin/sh","-ec",
+                              'expected="$1"; shift; test "$(stat -Lc %i /proc/self/ns/net)" = "$expected"; exec iptables -w 5 "$@"',
+                              "sh",ns,*args)
             def ping():
                 raw=old.sh("docker","exec",old.name("ue"),"ping","-I","oaitun_ue1","-c","4","-W","2","10.45.0.1",check=False,timeout=40)
                 print(raw[-2000:],flush=True)
