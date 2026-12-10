@@ -165,7 +165,7 @@ def main():
             traffic = subprocess.Popen(["docker","exec",old.name("ue"),"ping","-I","oaitun_ue1","-c","48","-i","0.5","-W","2","10.45.0.1"],
                                        stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
             try:
-                x = subprocess.run(["stdbuf","-oL","-eL",a.xapp_kpm,"-a","172.29.76.1"],
+                x = subprocess.run(["stdbuf","-oL","-eL","gdb","--batch","--return-child-result","-ex","set pagination off","-ex","run","-ex","thread apply all bt","--args",a.xapp_kpm,"-a","172.29.76.1"],
                                    stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=85,
                                    env=dict(os.environ,XAPP_DURATION="30"))
             finally:
@@ -185,6 +185,8 @@ def main():
             subs=x.stdout.count("Successfully subscribed to RAN_FUNC_ID 2")
             indications=len(re.findall(r"\bKPM ind_msg latency\s*=\s*\d+",x.stdout,re.I))
             deletes=x.stdout.count("E42 SUBSCRIPTION DELETE RESPONSE rx")
+            numeric=len(re.findall(r"^KPM_NUMERIC_VALUE ",x.stdout,re.M))
+            missing=len(re.findall(r"^KPM_MISSING_VALUE ",x.stdout,re.M))
             self.demand("core","cu","macro","ue")
             req=self.e2_frames("E2setupRequest","up")
             rsp=self.e2_frames("E2setupResponse","down")
@@ -193,13 +195,13 @@ def main():
             drsp=self.e2_frames("RICsubscriptionDeleteResponse","up")
             if not req or not rsp or min(req)>=min(rsp):
                 raise RuntimeError("Missing ordered DU E2 Setup wire proof")
-            if x.returncode or subs<1 or indications<3 or deletes<subs or len(ind)<3 or not srsp or not drsp:
-                raise RuntimeError(f"DU KPM acceptance failed: xApp={x.returncode}, subscriptions={subs}, indications={indications}, deletes={deletes}, wire={len(ind)}")
+            if x.returncode or subs<1 or indications<3 or deletes<subs or numeric<1 or len(ind)<3 or not srsp or not drsp:
+                raise RuntimeError(f"DU KPM acceptance failed: xApp={x.returncode}, subscriptions={subs}, indications={indications}, deletes={deletes}, numeric={numeric}, missing={missing}, wire={len(ind)}")
             if not re.search(r"48 packets transmitted,\s*48 (?:packets )?received",ping_live):
                 raise RuntimeError("Expected loss-free active UE during KPM")
             result={"scenario":"oran-srsran","status":"DU_KPM_LIVE_UE_PASS","source_sha":os.getenv("GITHUB_SHA"),
                     "data_plane":evidence,"e2_setup_frames":{"request":req,"response":rsp},
-                    "subscriptions":subs,"decoded_kpm_callbacks":indications,"subscription_deletions":deletes,
+                    "subscriptions":subs,"decoded_kpm_callbacks":indications,"numeric_measurement_records":numeric,"missing_measurement_records":missing,"subscription_deletions":deletes,
                     "wire_indication_frames":len(ind),"active_ping_replies":48,"e2ap_version":"V3","kpm_version":"V3.00",
                     "not_run":["CU-CP KPM metrics","CU-UP KPM","RC","RF hardware","Kubernetes","OSM"],"production_decision":"NO_GO"}
             (self.out/"receipt.json").write_text(json.dumps(result,indent=2)+"\n")

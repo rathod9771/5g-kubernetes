@@ -5,6 +5,7 @@ on:
     paths:
       - .github/workflows/oran-srsran-du-kpm.yml
       - scripts/experiments/oran_srsran_du_kpm.py
+      - scripts/experiments/srsran_kpm_xapp_guard.py
       - scripts/experiments/oran_oai_one_ue.py
       - helm/srsran-oran/**
   workflow_dispatch:
@@ -50,7 +51,7 @@ jobs:
           test "$RUNNER_ENVIRONMENT" = github-hosted
           mkdir -p "$RUNNER_TEMP/oran-ue-render" "$RUNNER_TEMP/oran-ue-evidence"
           sudo apt-get update -qq
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tcpdump tshark cmake gcc g++ make swig libsctp-dev libpcre2-dev libsqlite3-dev libssl-dev python3-dev pkg-config autoconf automake libtool libtool-bin bison flex
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tcpdump tshark gdb cmake gcc g++ make swig libsctp-dev libpcre2-dev libsqlite3-dev libssl-dev python3-dev pkg-config autoconf automake libtool libtool-bin bison flex
           test -d /proc/net/sctp || sudo modprobe sctp
           test -c /dev/net/tun || sudo modprobe tun
           test -c /dev/net/tun
@@ -63,9 +64,7 @@ jobs:
           printf '%s\n' "source_sha=$GITHUB_SHA" "baseline=4080110a74bf6ba58804797c5b7216458e2f0a93" > "$RUNNER_TEMP/oran-ue-evidence/source-pins.txt"
           test "$(git -C ue-source rev-parse HEAD)" = 31eb466a7d598a7f0a8850b0a7405dca16290b9a
           docker run --rm --network none --entrypoint /bin/sh "$UE_IMG" -ec 'test -x /opt/oai-nr-ue/bin/nr-uesoftmodem; test -s /usr/local/lib/liboai_zmqdevif.so; sha256sum /opt/oai-nr-ue/bin/nr-uesoftmodem /usr/local/lib/liboai_zmqdevif.so' >> "$RUNNER_TEMP/oran-ue-evidence/image-ids.txt"
-      - name: Source-build pinned srsRAN
-        run: bash qualification/scripts/experiments/hcransrs_build.sh
-      - name: Build pinned FlexRIC and slice-matched monitoring xApp
+      - name: Build pinned FlexRIC and guarded monitoring xApp
         run: |
           set -euo pipefail
           SRC="$RUNNER_TEMP/flexric"
@@ -80,9 +79,9 @@ jobs:
           git -C "$RUNNER_TEMP/flexric-asn1c" checkout 844f9caa
           (cd "$RUNNER_TEMP/flexric-asn1c"; autoreconf -iv; ./configure --prefix=/opt/asn1c-flexric; make -j2; sudo make install)
           python3 kpm-reference/experiments/oai-ngap-2026w13/stage4/flexric_asn_compat.py "$SRC/src/xApp/db/sqlite3/sqlite3_wrapper.c"
-          python3 kpm-reference/experiments/oai-ngap-2026w13/stage4s/patch_kpm_xapp_slice.py --source "$SRC/examples/xApp/c/monitor/xapp_kpm_moni.c" --out "$RUNNER_TEMP/oran-ue-evidence/kpm-slice.txt"
+          python3 qualification/scripts/experiments/srsran_kpm_xapp_guard.py "$SRC/examples/xApp/c/monitor/xapp_kpm_moni.c" | tee -a "$RUNNER_TEMP/oran-ue-evidence/source-pins.txt"
           git -C "$SRC" diff --check
-          cmake -S "$SRC" -B "$SRC/build" -DE2AP_VERSION=E2AP_V3 -DKPM_VERSION=KPM_V3_00 -DASN1C_EXEC_PATH=/opt/asn1c-flexric/bin/asn1c
+          cmake -S "$SRC" -B "$SRC/build" -DE2AP_VERSION=E2AP_V3 -DKPM_VERSION=KPM_V3_00 -DASN1C_EXEC_PATH=/opt/asn1c-flexric/bin/asn1c -DCMAKE_BUILD_TYPE=RelWithDebInfo
           cmake --build "$SRC/build" --target nearRT-RIC kpm_sm rc_sm xapp_kpm_moni --parallel 2
           sudo install -d /usr/local/lib/flexric /usr/local/etc/flexric
           find "$SRC/build" -type f \( -name libkpm_sm.so -o -name librc_sm.so \) -exec sudo install -m 0755 {} /usr/local/lib/flexric/ \;
@@ -90,6 +89,8 @@ jobs:
           sudo ldconfig
           echo "LD_LIBRARY_PATH=$SRC/build/src/lib:/usr/local/lib:/usr/local/lib/flexric" >> "$GITHUB_ENV"
           sha256sum "$SRC/build/examples/ric/nearRT-RIC" "$SRC/build/examples/xApp/c/monitor/xapp_kpm_moni" >> "$RUNNER_TEMP/oran-ue-evidence/source-pins.txt"
+      - name: Source-build pinned srsRAN
+        run: bash qualification/scripts/experiments/hcransrs_build.sh
       - name: Render canonical O-RAN srsRAN DU E2 profile
         run: |
           set -euo pipefail
