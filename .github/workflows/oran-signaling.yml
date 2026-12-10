@@ -1,0 +1,83 @@
+name: O-RAN isolated NGAP F1AP wire qualification
+on:
+  push:
+    branches: [experiment/oran-conformance-20261210]
+    paths:
+      - .github/workflows/oran-signaling.yml
+      - scripts/experiments/oran_signaling.py
+      - helm/oran-oai/**
+      - helm/srsran-oran/**
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  wire:
+    if: github.ref == 'refs/heads/experiment/oran-conformance-20261210'
+    strategy:
+      fail-fast: false
+      matrix:
+        implementation: [oai, srsran]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 115
+    env:
+      SRS_IMAGE: oran-srsran:25.04.0-11c9bbabb6
+      CORE_IMAGE: docker.io/gradiant/open5gs@sha256:f8a3aa0115c5cf97a7a757e35a7ee78f5f8dae0d842e0f09c14d4d7597ad6ff3
+      OAI_CU: oaisoftwarealliance/oai-gnb:2026.w13
+      OAI_DU: oaisoftwarealliance/oai-gnb:2026.w25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.21.0
+      - name: Prepare disposable runner
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          mkdir -p "$RUNNER_TEMP/oran-render" "$RUNNER_TEMP/oran-evidence"
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tshark
+          test -d /proc/net/sctp || sudo modprobe sctp
+          python3 -m pip install --disable-pip-version-check PyYAML==6.0.2
+          python3 -m py_compile scripts/experiments/oran_signaling.py
+          tshark --version > "$RUNNER_TEMP/oran-evidence/tshark-version.txt"
+          docker pull "$CORE_IMAGE"
+      - name: Source-build pinned srsRAN reference binaries
+        if: matrix.implementation == 'srsran'
+        run: bash scripts/experiments/hcransrs_build.sh
+      - name: Pull canonical OAI images
+        if: matrix.implementation == 'oai'
+        run: |
+          docker pull "$OAI_CU"
+          docker pull "$OAI_DU"
+      - name: Render exact O-RAN charts and capture authentic signaling
+        env:
+          IMPL: ${{ matrix.implementation }}
+        run: |
+          set -euo pipefail
+          if [ "$IMPL" = oai ]; then
+            chart=helm/oran-oai; prefix=oran-oai; cu="$OAI_CU"; du="$OAI_DU"
+          else
+            chart=helm/srsran-oran; prefix=srsran; cu="$SRS_IMAGE"; du="$SRS_IMAGE"
+          fi
+          for role in cu du; do
+            if [ "$role" = cu ]; then img="$cu"; else img="$du"; fi
+            docker image inspect "$img" --format '{{.Id}} {{json .RepoDigests}}' >> "$RUNNER_TEMP/oran-evidence/image-ids.txt"
+            helm template "$prefix-$role" "$chart/$role" --set-string image.reference="$img" --set-string image.pullPolicy=Never > "$RUNNER_TEMP/oran-render/$role.yaml"
+          done
+          docker image inspect "$CORE_IMAGE" --format '{{.Id}} {{json .RepoDigests}}' >> "$RUNNER_TEMP/oran-evidence/image-ids.txt"
+          python3 -u scripts/experiments/oran_signaling.py --implementation "$IMPL" --rendered "$RUNNER_TEMP/oran-render" --out "$RUNNER_TEMP/oran-evidence" --cu-image "$cu" --du-image "$du" --core-image "$CORE_IMAGE"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: oran-wire-${{ matrix.implementation }}-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/oran-evidence/receipt.json
+            ${{ runner.temp }}/oran-evidence/image-ids.txt
+            ${{ runner.temp }}/oran-evidence/tshark-version.txt
+            ${{ runner.temp }}/hcransrs-build/source-pin.txt
+            ${{ runner.temp }}/hcransrs-build/image-id.txt
+            ${{ runner.temp }}/hcransrs-build/binary-proof.txt
+          if-no-files-found: warn
+          retention-days: 14

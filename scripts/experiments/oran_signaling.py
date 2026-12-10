@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""Real NGAP/F1AP signaling from O-RAN chart ConfigMaps; E2 and UE not tested."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import time
+import yaml
+
+IP = dict(nrf="172.29.78.11", amf="172.29.78.10", cu="172.29.78.20", du="172.29.78.30")
+NET = "oran-ci-wire"
+BRIDGE = "br-oranci"
+MESSAGES = (
+    ("ngap", "NGSetupRequest", "cu", "amf", 38412),
+    ("ngap", "NGSetupResponse", "amf", "cu", 38412),
+    ("f1ap", "F1SetupRequest", "du", "cu", 38472),
+    ("f1ap", "F1SetupResponse", "cu", "du", 38472),
+)
+
+def run(*args, check=True, timeout=30):
+    p = subprocess.run([str(x) for x in args], capture_output=True, text=True, timeout=timeout)
+    if check and p.returncode:
+        raise RuntimeError(f"{args[0]} {args[1:3]} exit {p.returncode}: {p.stderr[-2000:]}")
+    return p.stdout
+
+def frames(pcap, protocol, message, src, dst, port):
+    expr = (f"{protocol}.{message}_element && ip.src == {IP[src]} && "
+            f"ip.dst == {IP[dst]} && (sctp.srcport == {port} || sctp.dstport == {port})")
+    out = run("tshark", "-n", "-r", pcap, "-Y", expr, "-T", "fields", "-e", "frame.number")
+    values = out.splitlines()
+    if any(not re.fullmatch("[1-9][0-9]*", x) for x in values):
+        raise RuntimeError("Invalid tshark frame data")
+    return sorted(set(map(int, values)))
+
+def render_config(path, implementation, role):
+    docs = [d for d in yaml.safe_load_all(path.read_text()) if d]
+    name = ("oran-oai-" if implementation == "oai" else "srsran-") + role
+    dep = [d for d in docs if d["kind"] == "Deployment" and d["metadata"]["name"] == name]
+    cm = [d for d in docs if d["kind"] == "ConfigMap" and d["metadata"]["name"] == name + "-config"]
+    if len(dep) != 1 or len(cm) != 1 or dep[0]["metadata"]["labels"]["ran-type"] != "oran":
+        raise RuntimeError("Unexpected canonical O-RAN chart identity")
+    raw = cm[0]["data"]["gnb.conf" if implementation == "oai" else role + ".yml"]
+    raw = raw.replace("POD_IP", IP[role]).replace("AMF_IP", IP["amf"]).replace("CU_IP", IP["cu"])
+    if any(x in raw for x in ("POD_IP", "AMF_IP", "CU_IP")):
+        raise RuntimeError("Unresolved isolated addresses")
+    if implementation == "oai":
+        if "e2_agent" in raw:
+            raise RuntimeError("E2 is outside the signaling-only stage")
+        return raw
+    cfg = yaml.safe_load(raw)
+    if "e2" in cfg:
+        raise RuntimeError("E2 is outside the signaling-only stage")
+    cfg["log"].update(filename="stdout", all_level="info")
+    if role == "cu":
+        if "ngu" in cfg["cu_up"]:
+            raise RuntimeError("Review changed N3 configuration")
+        # Signaling-only overlay from historical H1 harness. No N3 traffic claim.
+        cfg["cu_up"]["ngu"] = {"socket": [{"bind_addr": "127.0.3.1"}]}
+    return yaml.safe_dump(cfg, sort_keys=False)
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--implementation", choices=["oai", "srsran"], required=True)
+    for k in ("rendered", "out", "cu-image", "du-image", "core-image"):
+        p.add_argument("--" + k, required=True)
+    a = p.parse_args()
+    if os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
+        p.error("Disposable GitHub-hosted runner required")
+    out = Path(a.out).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    private = out / "runner-local"
+    private.mkdir(mode=0o700)
+    names = []
+    network = False
+    capture = None
+    stage = "CONFIG"
+    result = {"implementation": a.implementation, "status": "FAIL", "scope": "NGAP and F1AP only",
+              "source_sha": os.environ.get("GITHUB_SHA"), "not_run": ["E2", "KPM", "RC", "UE", "PDU", "GTP-U", "RF", "Kubernetes", "OSM"],
+              "srsran_ngu_loopback_overlay": a.implementation == "srsran", "production_decision": "NO_GO"}
+    def launch(role, image, entry, args, cfg):
+        name = NET + "-" + role
+        run("docker", "run", "-d", "--pull=never", "--name", name, "--network", NET,
+            "--ip", IP[role], "--memory", "3g", "-v", str(cfg) + ":/tmp/ran-config:ro",
+            "--entrypoint", entry, image, *args)
+        names.append(name)
+    def live():
+        for name in names:
+            if run("docker", "inspect", "--format", "{{.State.Running}}", name).strip() != "true":
+                raise RuntimeError("Container exited: " + name)
+    rc = 1
+    try:
+        root = Path(__file__).resolve().parents[2]
+        for role in ("nrf", "amf"):
+            raw = (root / "experiments/oran-signaling" / (role + ".yaml")).read_text()
+            raw = raw.replace("172.29.73.", "172.29.78.").replace('mcc: "001"', 'mcc: "208"').replace('mnc: "01"', 'mnc: "93"')
+            if role == "amf":
+                raw = raw.replace("        - sst: 1", '        - sst: 1\n          sd: "010203"')
+            (private / (role + ".conf")).write_text(raw)
+        for role in ("cu", "du"):
+            (private / (role + ".conf")).write_text(render_config(Path(a.rendered)/(role+".yaml"), a.implementation, role))
+        stage = "ISOLATED_NETWORK"
+        run("docker", "network", "create", "--driver", "bridge", "--internal", "--subnet",
+            "172.29.78.0/24", "--opt", "com.docker.network.bridge.name="+BRIDGE, NET)
+        network = True
+        stage = "CAPTURE"
+        pcap = private/"setup.pcapng"
+        with pcap.open("wb") as stream, (private/"capture.log").open("w") as log:
+            capture = subprocess.Popen(["sudo", "-n", "dumpcap", "-i", BRIDGE, "-f", "sctp",
+                "-a", "duration:100", "-a", "filesize:4096", "-w", "-"], stdout=stream, stderr=log)
+            time.sleep(3)
+            if capture.poll() is not None:
+                raise RuntimeError("Capture failed to start")
+            stage = "CORE_START"
+            for role in ("nrf", "amf"):
+                launch(role, a.core_image, "/bin/sh", ["-ec", "exec open5gs-"+role+"d -c /tmp/ran-config"], private/(role+".conf"))
+            time.sleep(5)
+            live()
+            for role, image in (("cu", a.cu_image), ("du", a.du_image)):
+                stage = role.upper()+"_START"
+                if a.implementation == "srsran":
+                    entry = "/usr/local/bin/srs"+role
+                    args = ["-c", "/tmp/ran-config"]
+                else:
+                    entry = "/opt/oai-gnb/bin/nr-softmodem"
+                    args = ["-O", "/tmp/ran-config"] + (["--rfsim"] if role == "du" else [])
+                launch(role, image, entry, args, private/(role+".conf"))
+                time.sleep(5)
+                live()
+            stage = "WIRE_OBSERVATION"
+            deadline = time.monotonic()+105
+            while capture.poll() is None and time.monotonic() < deadline:
+                live()
+                time.sleep(2)
+            if capture.poll() != 0:
+                raise RuntimeError("Capture did not complete")
+        live()
+        stage = "DECODE"
+        if not 128 <= pcap.stat().st_size <= 5*1024*1024:
+            raise RuntimeError("Invalid bounded wire capture")
+        observed = {m[1]: frames(pcap, *m) for m in MESSAGES}
+        for m in (("ngap","NGSetupFailure","amf","cu",38412),("f1ap","F1SetupFailure","cu","du",38472)):
+            if frames(pcap, *m):
+                raise RuntimeError("Explicit setup failure: "+m[1])
+        for request, response in (("NGSetupRequest","NGSetupResponse"),("F1SetupRequest","F1SetupResponse")):
+            if not observed[request] or not observed[response] or min(observed[request]) >= min(observed[response]):
+                raise RuntimeError("Missing ordered wire exchange: "+request)
+        result.update(status="NGAP_F1AP_WIRE_PASS", frame_counts={k:len(v) for k,v in observed.items()},
+                      capture_sha256=hashlib.sha256(pcap.read_bytes()).hexdigest())
+        rc = 0
+    except Exception as exc:
+        result.update(stage=stage, error_type=type(exc).__name__)
+        print(str(exc)[:2000], flush=True)
+    finally:
+        if capture is not None and capture.poll() is None:
+            try:
+                capture.send_signal(signal.SIGINT)
+                capture.wait(timeout=8)
+            except (OSError, subprocess.TimeoutExpired):
+                capture.kill()
+        for name in reversed(names):
+            try:
+                print(name+" bounded synthetic signaling log:\n"+run("docker","logs","--tail","80",name,check=False)[-6000:], flush=True)
+                run("docker","rm","-f",name)
+            except Exception:
+                rc = 1
+                result.update(status="FAIL", stage="CLEANUP")
+        if network:
+            try:
+                run("docker","network","rm",NET)
+            except Exception:
+                rc = 1
+                result.update(status="FAIL", stage="CLEANUP")
+        (out/"receipt.json").write_text(json.dumps(result, indent=2)+"\n")
+        print(json.dumps(result), flush=True)
+    return rc
+
+if __name__ == "__main__":
+    raise SystemExit(main())
