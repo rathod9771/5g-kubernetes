@@ -1,0 +1,80 @@
+name: O-RAN OAI isolated N3 impairment and rollback
+on:
+  push:
+    branches: [experiment/oran-conformance-20261210]
+    paths:
+      - .github/workflows/oran-oai-n3-recovery.yml
+      - scripts/experiments/oran_oai_one_ue.py
+      - scripts/experiments/oran_oai_n3_recovery.py
+      - helm/oran-oai/**
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ue:
+    if: github.ref == 'refs/heads/experiment/oran-conformance-20261210'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CU_IMG: oaisoftwarealliance/oai-gnb:2026.w13
+      DU_IMG: oaisoftwarealliance/oai-gnb:2026.w25
+      UE_IMG: oaisoftwarealliance/oai-nr-ue@sha256:e4e1b50b83c167128996e0b3e2d2dd3ebfe10fb823da1a1314e3978edd87365f
+      CORE_IMG: docker.io/gradiant/open5gs@sha256:f8a3aa0115c5cf97a7a757e35a7ee78f5f8dae0d842e0f09c14d4d7597ad6ff3
+      MONGO_IMG: docker.io/library/mongo@sha256:8b6d8f5bbedb25cb73517b65cf99f13aeb75ad5b157a56c479287a840bbad3ac
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: qualification
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: 4080110a74bf6ba58804797c5b7216458e2f0a93
+          path: baseline
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.21.0
+      - name: Prepare isolated runner and pinned inputs
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          mkdir -p "$RUNNER_TEMP/oran-ue-render" "$RUNNER_TEMP/oran-ue-evidence"
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tcpdump iptables util-linux
+          test -d /proc/net/sctp || sudo modprobe sctp
+          test -c /dev/net/tun || sudo modprobe tun
+          test -c /dev/net/tun
+          python3 -m pip install --disable-pip-version-check PyYAML==6.0.2 pymongo==4.10.1
+          python3 -m py_compile qualification/scripts/experiments/oran_oai_*py
+          for img in "$CU_IMG" "$DU_IMG" "$UE_IMG" "$CORE_IMG" "$MONGO_IMG"; do
+            docker pull "$img"
+            docker image inspect "$img" --format '{{.Id}} {{json .RepoDigests}}' >> "$RUNNER_TEMP/oran-ue-evidence/image-ids.txt"
+          done
+          printf '%s\n' "source_sha=$GITHUB_SHA" "baseline=4080110a74bf6ba58804797c5b7216458e2f0a93" > "$RUNNER_TEMP/oran-ue-evidence/source-pins.txt"
+      - name: Render unmodified canonical O-RAN OAI baseline
+        run: |
+          set -euo pipefail
+          for role in cu du; do
+            if [ "$role" = cu ]; then img="$CU_IMG"; else img="$DU_IMG"; fi
+            helm template "oran-oai-$role" "qualification/helm/oran-oai/$role" --set-string image.reference="$img" --set-string image.pullPolicy=Never > "$RUNNER_TEMP/oran-ue-render/$role.yaml"
+          done
+      - name: Inject and remove isolated N3 fault and independently verify restored traffic
+        run: |
+          set -euo pipefail
+          python3 -u qualification/scripts/experiments/oran_oai_n3_recovery.py \
+            --baseline "$GITHUB_WORKSPACE/baseline/experiments/oai-ngap-2026w13" \
+            --rendered "$RUNNER_TEMP/oran-ue-render" --output "$RUNNER_TEMP/oran-ue-evidence" \
+            --cu-image "$CU_IMG" --du-image "$DU_IMG" --ue-image "$UE_IMG" --core-image "$CORE_IMG" --mongo-image "$MONGO_IMG"
+      - name: Remove temporary synthetic subscriber configs
+        if: always()
+        run: sudo rm -rf "$RUNNER_TEMP/oran-ue-evidence/PRIVATE-REMOVE-BEFORE-UPLOAD"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: oran-oai-n3-recovery-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/oran-ue-evidence/receipt.json
+            ${{ runner.temp }}/oran-ue-evidence/image-ids.txt
+            ${{ runner.temp }}/oran-ue-evidence/source-pins.txt
+          if-no-files-found: warn
+          retention-days: 14

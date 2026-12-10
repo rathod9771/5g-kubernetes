@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""Isolated N3 uplink impairment and rollback; no autonomous repair claim."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+from oran_oai_one_ue import build
+
+def ping_counts(raw):
+    m = re.search(r"(\d+) packets transmitted,\s*(\d+) (?:packets )?received", raw)
+    if not m:
+        raise RuntimeError("No actual ICMP statistics")
+    return tuple(map(int,m.groups()))
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    for k in ("baseline","rendered","output","cu-image","du-image","ue-image","core-image","mongo-image"):
+        p.add_argument("--"+k,required=True)
+    a=p.parse_args()
+    if os.getenv("GITHUB_ACTIONS")!="true" or os.getenv("RUNNER_ENVIRONMENT")!="github-hosted":
+        p.error("Disposable GitHub-hosted runner required")
+    a.verify_gtpu=True
+    base=build(a)
+    import run_ue_registration as old
+    import gtpu_wire
+
+    class Recovery(type(base)):
+        def ue(self):
+            super().ue()
+            ids = {peer: old.sh("docker","inspect","--format","{{.Id}} {{.State.Pid}} {{.RestartCount}}",old.name(peer)).strip()
+                   for peer in ("cu","macro","core","ue")}
+            pid=int(ids["core"].split()[1])
+            target=Path(f"/proc/{pid}/ns/net")
+            # Never run a firewall command in the runner's network namespace.
+            def firewall(*args):
+                live=old.sh("docker","inspect","--format","{{.State.Pid}}",old.name("core")).strip()
+                if live!=str(pid) or not target.exists() or target.stat().st_ino==Path("/proc/self/ns/net").stat().st_ino:
+                    raise RuntimeError("Core network namespace identity changed or not isolated")
+                return old.sh("sudo","-n","nsenter","-t",str(pid),"-n","iptables","-w","5",*args)
+            def ping():
+                raw=old.sh("docker","exec",old.name("ue"),"ping","-I","oaitun_ue1","-c","4","-W","2","10.45.0.1",check=False,timeout=40)
+                print(raw[-2000:],flush=True)
+                return ping_counts(raw)
+            pre=ping_counts((self.out/"UE-internal-ping.txt").read_text())
+            if pre!=(4,4): raise RuntimeError("Baseline ICMP failed")
+            baseline=json.loads((self.out/"GTPU-GPDU-evidence.json").read_text())
+            # Preserve the original proof; subsequent capture uses the original filenames.
+            for f in ("gtpu.pcap","GTPU-GPDU-evidence.json","UE-internal-ping.txt"):
+                (self.out/f).rename(self.out/("baseline-"+f))
+            rule=["-s",old.IPS["cu"],"-d",old.IPS["core"],"-p","udp","--dport","2152","-m","comment","--comment","oran-ci-n3-test","-j","DROP"]
+            installed=False
+            began=time.monotonic()
+            try:
+                firewall("-I","INPUT","1",*rule)
+                installed=True
+                firewall("-C","INPUT",*rule)
+                bad=ping()
+                counters=firewall("-L","INPUT","-n","-v","-x")
+                rows=[l for l in counters.splitlines() if "oran-ci-n3-test" in l]
+                if len(rows)!=1 or int(rows[0].split()[0])<4:
+                    raise RuntimeError("N3 rule did not observe at least four packets")
+                dropped=int(rows[0].split()[0])
+                if bad!=(4,0):
+                    raise RuntimeError("Expected 4 sent/0 received during controlled impairment")
+                self.record("N3-uplink-impairment","PASS",icmp=bad,dropped_packets=dropped)
+            finally:
+                if installed:
+                    firewall("-D","INPUT",*rule)
+                    if "oran-ci-n3-test" in firewall("-S","INPUT"):
+                        raise RuntimeError("N3 impairment rollback failed")
+            self.start_capture()
+            self.verify_gtpu()
+            post=ping_counts((self.out/"UE-internal-ping.txt").read_text())
+            after=json.loads((self.out/"GTPU-GPDU-evidence.json").read_text())
+            if post!=(4,4) or not all(after["G_PDU_counts"].values()):
+                raise RuntimeError("Restoration evidence incomplete")
+            now={peer:old.sh("docker","inspect","--format","{{.Id}} {{.State.Pid}} {{.RestartCount}}",old.name(peer)).strip()
+                 for peer in ids}
+            if now!=ids: raise RuntimeError("Unexpected RAN, core or UE process/container restart")
+            self.demand("mongo","core","cu","macro","ue")
+            result={"scenario":"oran-oai","status":"N3_IMPAIRMENT_ROLLBACK_RUNTIME_PASS","source_sha":os.getenv("GITHUB_SHA"),
+                    "baseline_icmp":pre,"impaired_icmp":bad,"restored_icmp":post,"drop_rule_packets":dropped,
+                    "baseline_gtpu_counts":baseline["G_PDU_counts"],"restored_gtpu_counts":after["G_PDU_counts"],
+                    "baseline_capture_sha256":hashlib.sha256((self.out/"baseline-gtpu.pcap").read_bytes()).hexdigest(),
+                    "restored_capture_sha256":hashlib.sha256((self.out/"gtpu.pcap").read_bytes()).hexdigest(),
+                    "same_container_processes":True,"rollback_verified":True,"experiment_seconds":round(time.monotonic()-began,2),
+                    "recovery_mode":"test-supervisor removes temporary N3 input rule","e2_enabled":False,
+                    "autonomous_recovery":False,"production_decision":"NO_GO"}
+            self.record("N3-restored-user-plane","PASS")
+            (self.out/"receipt.json").write_text(json.dumps(result,indent=2)+"\n")
+            print(json.dumps(result),flush=True)
+    return Recovery(a).run()
+
+if __name__=="__main__":
+    sys.exit(main())

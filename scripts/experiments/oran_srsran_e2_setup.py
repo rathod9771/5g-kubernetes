@@ -63,10 +63,7 @@ def render_config(path, implementation, role, routable_n3=False):
     if not cfg["e2"].get("e2sm_kpm_enabled") or cfg["e2"].get("e2sm_rc_enabled"):
         raise RuntimeError("Expected KPM-only E2 profile")
     cfg["log"].update(filename="stdout", all_level="info")
-    # Preserve initial protocol diagnostics rather than flood logs with idle ZMQ samples.
-    if role == "du":
-        cfg["log"]["all_level"] = "warning"
-    cfg["log"]["e2_level"] = "debug"
+    # Use the verified 25.04 logger schema; retain startup and E2 success messages.
     if role == "cu":
         if "ngu" in cfg["cu_up"]:
             raise RuntimeError("Review changed N3 configuration")
@@ -277,7 +274,9 @@ def main():
                 capture.kill()
         for name in reversed(names):
             try:
-                print(name+" bounded synthetic signaling log:\n"+run("docker","logs","--tail","80",name,check=False,combined=True)[-6000:], flush=True)
+                raw = run("docker","logs",name,check=False,combined=True)
+                relevant = "\n".join(l for l in raw.splitlines() if re.search(r"E2|F1Setup|NGSetup|assert|parse|fatal",l,re.I))
+                print(name+" bounded protocol diagnostics:\n"+relevant[-10000:]+"\n"+raw[-3000:], flush=True)
                 run("docker","rm","-f",name)
             except Exception:
                 rc = 1
