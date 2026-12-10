@@ -1,5 +1,8 @@
 logger:
   level: info
+global:
+  max:
+    ue: 32
 nrf:
   serving:
     - plmn_id:

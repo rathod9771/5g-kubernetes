@@ -21,10 +21,11 @@ MESSAGES = (
     ("f1ap", "F1SetupResponse", "cu", "du", 38472),
 )
 
-def run(*args, check=True, timeout=30):
-    p = subprocess.run([str(x) for x in args], capture_output=True, text=True, timeout=timeout)
+def run(*args, check=True, timeout=30, combined=False):
+    options = dict(stdout=subprocess.PIPE, stderr=subprocess.STDOUT) if combined else dict(capture_output=True)
+    p = subprocess.run([str(x) for x in args], text=True, timeout=timeout, **options)
     if check and p.returncode:
-        raise RuntimeError(f"{args[0]} {args[1:3]} exit {p.returncode}: {p.stderr[-2000:]}")
+        raise RuntimeError(f"{args[0]} {args[1:3]} exit {p.returncode}: {(p.stderr or p.stdout)[-2000:]}")
     return p.stdout
 
 def frames(pcap, protocol, message, src, dst, port):
@@ -84,13 +85,15 @@ def main():
     def launch(role, image, entry, args, cfg):
         name = NET + "-" + role
         run("docker", "run", "-d", "--pull=never", "--name", name, "--network", NET,
-            "--ip", IP[role], "--memory", "3g", "-v", str(cfg) + ":/tmp/ran-config:ro",
+            "--ip", IP[role], "--memory", "3g", "-v", str(cfg) + ":/tmp/ran-config.yaml:ro",
             "--entrypoint", entry, image, *args)
         names.append(name)
     def live():
         for name in names:
             if run("docker", "inspect", "--format", "{{.State.Running}}", name).strip() != "true":
-                raise RuntimeError("Container exited: " + name)
+                state = run("docker", "inspect", "--format", "{{json .State}}", name, check=False)
+                logs = run("docker", "logs", "--tail", "80", name, check=False, combined=True)
+                raise RuntimeError("Container exited: " + name + "\n" + state + "\n" + logs[-5000:])
     rc = 1
     try:
         root = Path(__file__).resolve().parents[2]
@@ -99,7 +102,9 @@ def main():
             raw = raw.replace("172.29.73.", "172.29.78.").replace('mcc: "001"', 'mcc: "208"').replace('mnc: "01"', 'mnc: "93"')
             if role == "amf":
                 raw = raw.replace("        - sst: 1", '        - sst: 1\n          sd: "010203"')
-            (private / (role + ".conf")).write_text(raw)
+            cfg = private / (role + ".yaml")
+            cfg.write_text(raw)
+            cfg.chmod(0o644)
         for role in ("cu", "du"):
             (private / (role + ".conf")).write_text(render_config(Path(a.rendered)/(role+".yaml"), a.implementation, role))
         stage = "ISOLATED_NETWORK"
@@ -116,17 +121,19 @@ def main():
                 raise RuntimeError("Capture failed to start")
             stage = "CORE_START"
             for role in ("nrf", "amf"):
-                launch(role, a.core_image, "/bin/sh", ["-ec", "exec open5gs-"+role+"d -c /tmp/ran-config"], private/(role+".conf"))
+                launch(role, a.core_image, "/bin/sh", ["-ec", "test -r /tmp/ran-config.yaml; exec /opt/open5gs/bin/open5gs-"+role+"d -c /tmp/ran-config.yaml"], private/(role+".yaml"))
+                time.sleep(3)
+                live()
             time.sleep(5)
             live()
             for role, image in (("cu", a.cu_image), ("du", a.du_image)):
                 stage = role.upper()+"_START"
                 if a.implementation == "srsran":
                     entry = "/usr/local/bin/srs"+role
-                    args = ["-c", "/tmp/ran-config"]
+                    args = ["-c", "/tmp/ran-config.yaml"]
                 else:
                     entry = "/opt/oai-gnb/bin/nr-softmodem"
-                    args = ["-O", "/tmp/ran-config"] + (["--rfsim"] if role == "du" else [])
+                    args = ["-O", "/tmp/ran-config.yaml"] + (["--rfsim"] if role == "du" else [])
                 launch(role, image, entry, args, private/(role+".conf"))
                 time.sleep(5)
                 live()
@@ -163,7 +170,7 @@ def main():
                 capture.kill()
         for name in reversed(names):
             try:
-                print(name+" bounded synthetic signaling log:\n"+run("docker","logs","--tail","80",name,check=False)[-6000:], flush=True)
+                print(name+" bounded synthetic signaling log:\n"+run("docker","logs","--tail","80",name,check=False,combined=True)[-6000:], flush=True)
                 run("docker","rm","-f",name)
             except Exception:
                 rc = 1

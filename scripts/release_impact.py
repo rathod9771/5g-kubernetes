@@ -24,7 +24,7 @@ RESEARCHER = ('scripts/telecom/', 'tests/test_telecom_', 'config/telecom/', 'doc
 # Original-orchestrator files that are not OSM package inputs (dashboard, installer,
 # lifecycle, monitoring, docs, tests, workflows). Anything else is unknown.
 NON_PACKAGE_PREFIXES = ('docs/', 'tests/', 'ran-selector/', 'scripts/assurance/', 'scripts/installer/',
-                        'scripts/experiments/', 'experiments/oai-ngap-2026w13/', 'monitoring/', 'layer3-autonomous/', 'deploy/', 'usrp-gnb/',
+                        'scripts/experiments/', 'experiments/oai-ngap-2026w13/', 'experiments/oran-signaling/', 'monitoring/', 'layer3-autonomous/', 'deploy/', 'usrp-gnb/',
                         '.github/')
 NON_PACKAGE_FILES = frozenset((
     'scripts/layer3/install_local_protocol_observer.py', 'scripts/layer3/local_protocol_observer.py',

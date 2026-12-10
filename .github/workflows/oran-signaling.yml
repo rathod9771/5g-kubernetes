@@ -5,6 +5,7 @@ on:
     paths:
       - .github/workflows/oran-signaling.yml
       - scripts/experiments/oran_signaling.py
+      - experiments/oran-signaling/**
       - helm/oran-oai/**
       - helm/srsran-oran/**
   workflow_dispatch:
@@ -43,6 +44,7 @@ jobs:
           python3 -m py_compile scripts/experiments/oran_signaling.py
           tshark --version > "$RUNNER_TEMP/oran-evidence/tshark-version.txt"
           docker pull "$CORE_IMAGE"
+          docker run --rm --network none --entrypoint /bin/sh "$CORE_IMAGE" -ec 'id; test -x /opt/open5gs/bin/open5gs-nrfd; test -x /opt/open5gs/bin/open5gs-amfd; /opt/open5gs/bin/open5gs-nrfd -v'
       - name: Source-build pinned srsRAN reference binaries
         if: matrix.implementation == 'srsran'
         run: bash scripts/experiments/hcransrs_build.sh
