@@ -1,0 +1,79 @@
+name: O-RAN srsRAN CU DU E2 Setup qualification
+on:
+  push:
+    branches: [experiment/oran-conformance-20261210]
+    paths:
+      - .github/workflows/oran-srsran-e2.yml
+      - scripts/experiments/oran_srsran_e2_setup.py
+      - scripts/experiments/oran_e2_wire.py
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  e2:
+    if: github.ref == 'refs/heads/experiment/oran-conformance-20261210'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 115
+    env:
+      SRS_IMAGE: oran-srsran:25.04.0-11c9bbabb6
+      CORE_IMG: docker.io/gradiant/open5gs@sha256:f8a3aa0115c5cf97a7a757e35a7ee78f5f8dae0d842e0f09c14d4d7597ad6ff3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.21.0
+      - name: Prepare isolated runner and tools
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          mkdir -p "$RUNNER_TEMP/oran-e2-render" "$RUNNER_TEMP/oran-e2-evidence"
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends cmake gcc g++ make swig libsctp-dev libpcre2-dev libsqlite3-dev libssl-dev python3-dev pkg-config tshark
+          test -d /proc/net/sctp || sudo modprobe sctp
+          python3 -m pip install --disable-pip-version-check PyYAML==6.0.2
+          python3 -m py_compile scripts/experiments/oran_srsran_e2_setup.py scripts/experiments/oran_e2_wire.py
+          docker pull "$CORE_IMG"
+      - name: Source-build pinned srsRAN reference
+        run: bash scripts/experiments/hcransrs_build.sh
+      - name: Render exact srsRAN E2 profiles
+        run: |
+          set -euo pipefail
+          docker image inspect "$SRS_IMAGE" --format '{{.Id}}' > "$RUNNER_TEMP/oran-e2-evidence/image-ids.txt"
+          for role in cu du; do
+            helm template "srsran-$role" "helm/srsran-oran/$role" --set-string image.reference="$SRS_IMAGE" --set-string image.pullPolicy=Never -f "helm/srsran-oran/$role/values-e2.yaml" --set-string e2.ricAddress=172.29.78.1 --set e2.rcEnabled=false > "$RUNNER_TEMP/oran-e2-render/$role.yaml"
+          done
+      - name: Build candidate FlexRIC E2AP V3 KPM V3.00
+        run: |
+          set -euo pipefail
+          SRC="$RUNNER_TEMP/flexric"
+          git init -q "$SRC"
+          git -C "$SRC" remote add origin https://gitlab.eurecom.fr/mosaic5g/flexric.git
+          git -C "$SRC" fetch --depth 1 origin 340c36bc8385dc0b9f5d8b2d51d16ff288acee79
+          git -C "$SRC" checkout --detach FETCH_HEAD
+          test "$(git -C "$SRC" rev-parse HEAD)" = 340c36bc8385dc0b9f5d8b2d51d16ff288acee79
+          printf '%s\n' "ric_source=340c36bc8385dc0b9f5d8b2d51d16ff288acee79" "du_reference_submodule=ef6d722f22191eea74089966983da1f5ec1fedd4" "E2AP_V3 KPM_V3_00" > "$RUNNER_TEMP/oran-e2-evidence/ric-pin.txt"
+          cmake -S "$SRC" -B "$SRC/build" -DE2AP_VERSION=E2AP_V3 -DKPM_VERSION=KPM_V3_00
+          cmake --build "$SRC/build" --target nearRT-RIC kpm_sm rc_sm --parallel 2
+          sudo install -d /usr/local/lib/flexric /usr/local/etc/flexric
+          find "$SRC/build" -type f \( -name libkpm_sm.so -o -name librc_sm.so \) -exec sudo install -m 0755 {} /usr/local/lib/flexric/ \;
+          sudo install -m 0644 "$SRC/flexric.conf" /usr/local/etc/flexric/flexric.conf
+          sudo ldconfig
+          test -x "$SRC/build/examples/ric/nearRT-RIC"
+          sha256sum "$SRC/build/examples/ric/nearRT-RIC" >> "$RUNNER_TEMP/oran-e2-evidence/ric-pin.txt"
+          echo "LD_LIBRARY_PATH=$SRC/build/src/lib:/usr/local/lib:/usr/local/lib/flexric" >> "$GITHUB_ENV"
+      - name: Verify ordered E2 Setup exchanges from both CU and DU
+        run: |
+          set -euo pipefail
+          python3 -u scripts/experiments/oran_srsran_e2_setup.py --implementation srsran --routable-n3 --rendered "$RUNNER_TEMP/oran-e2-render" --out "$RUNNER_TEMP/oran-e2-evidence" --cu-image "$SRS_IMAGE" --du-image "$SRS_IMAGE" --core-image "$CORE_IMG" --ric-binary "$RUNNER_TEMP/flexric/build/examples/ric/nearRT-RIC"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: oran-srsran-e2-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/oran-e2-evidence/receipt.json
+            ${{ runner.temp }}/oran-e2-evidence/image-ids.txt
+            ${{ runner.temp }}/oran-e2-evidence/ric-pin.txt
+          if-no-files-found: warn
+          retention-days: 14
