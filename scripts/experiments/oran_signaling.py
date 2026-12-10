@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import signal
+import socket
 import subprocess
 import time
 import yaml
@@ -14,6 +15,8 @@ import yaml
 IP = dict(nrf="172.29.78.11", amf="172.29.78.10", cu="172.29.78.20", du="172.29.78.30")
 NET = "oran-ci-wire"
 BRIDGE = "br-oranci"
+N3_NET = "oran-ci-n3"
+N3_IP = {"cu": "172.29.79.20", "amf": "172.29.79.10"}
 MESSAGES = (
     ("ngap", "NGSetupRequest", "cu", "amf", 38412),
     ("ngap", "NGSetupResponse", "amf", "cu", 38412),
@@ -37,7 +40,7 @@ def frames(pcap, protocol, message, src, dst, port):
         raise RuntimeError("Invalid tshark frame data")
     return sorted(set(map(int, values)))
 
-def render_config(path, implementation, role):
+def render_config(path, implementation, role, routable_n3=False):
     docs = [d for d in yaml.safe_load_all(path.read_text()) if d]
     name = ("oran-oai-" if implementation == "oai" else "srsran-") + role
     dep = [d for d in docs if d["kind"] == "Deployment" and d["metadata"]["name"] == name]
@@ -60,8 +63,21 @@ def render_config(path, implementation, role):
         if "ngu" in cfg["cu_up"]:
             raise RuntimeError("Review changed N3 configuration")
         # Signaling-only overlay from historical H1 harness. No N3 traffic claim.
-        cfg["cu_up"]["ngu"] = {"socket": [{"bind_addr": "127.0.3.1"}]}
+        cfg["cu_up"]["ngu"] = {"socket": [{"bind_addr": N3_IP["cu"] if routable_n3 else "127.0.3.1"}]}
     return yaml.safe_dump(cfg, sort_keys=False)
+
+def udp2152_bind_addresses(proc_udp):
+    """Decode kernel IPv4 UDP local endpoints, never infer traffic from a socket."""
+    addresses = set()
+    for line in proc_udp.splitlines()[1:]:
+        fields = line.split()
+        if len(fields) < 2:
+            continue
+        host, port = fields[1].split(":")
+        if int(port, 16) == 2152:
+            addresses.add(socket.inet_ntoa(bytes.fromhex(host)[::-1]))
+    return addresses
+
 
 def config_target(implementation, role):
     if role in ("nrf", "amf") or implementation == "srsran":
@@ -76,7 +92,10 @@ def main():
     p.add_argument("--implementation", choices=["oai", "srsran"], required=True)
     for k in ("rendered", "out", "cu-image", "du-image", "core-image"):
         p.add_argument("--" + k, required=True)
+    p.add_argument("--routable-n3", action="store_true")
     a = p.parse_args()
+    if a.routable_n3 and a.implementation != "srsran":
+        p.error("Routable N3 preflight applies only to srsRAN")
     if os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
         p.error("Disposable GitHub-hosted runner required")
     out = Path(a.out).resolve()
@@ -85,17 +104,23 @@ def main():
     private.mkdir(mode=0o700)
     names = []
     network = False
+    n3_network = False
     capture = None
     stage = "CONFIG"
     result = {"implementation": a.implementation, "status": "FAIL", "scope": "NGAP and F1AP only",
               "source_sha": os.environ.get("GITHUB_SHA"), "not_run": ["E2", "KPM", "RC", "UE", "PDU", "GTP-U", "RF", "Kubernetes", "OSM"],
-              "srsran_ngu_loopback_overlay": a.implementation == "srsran", "production_decision": "NO_GO"}
+              "srsran_ngu_loopback_overlay": a.implementation == "srsran" and not a.routable_n3, "production_decision": "NO_GO"}
     def launch(role, image, entry, args, cfg):
         name = NET + "-" + role
-        run("docker", "run", "-d", "--pull=never", "--name", name, "--network", NET,
+        dual = a.routable_n3 and role in N3_IP
+        command = ("create",) if dual else ("run", "-d")
+        run("docker", *command, "--pull=never", "--name", name, "--network", NET,
             "--ip", IP[role], "--memory", "3g", "-v", str(cfg) + ":" + config_target(a.implementation, role) + ":ro",
             "--entrypoint", entry, image, *args)
         names.append(name)
+        if dual:
+            run("docker", "network", "connect", "--ip", N3_IP[role], N3_NET, name)
+            run("docker", "start", name)
     def live():
         for name in names:
             if run("docker", "inspect", "--format", "{{.State.Running}}", name).strip() != "true":
@@ -114,11 +139,14 @@ def main():
             cfg.write_text(raw)
             cfg.chmod(0o644)
         for role in ("cu", "du"):
-            (private / (role + ".conf")).write_text(render_config(Path(a.rendered)/(role+".yaml"), a.implementation, role))
+            (private / (role + ".conf")).write_text(render_config(Path(a.rendered)/(role+".yaml"), a.implementation, role, a.routable_n3))
         stage = "ISOLATED_NETWORK"
         run("docker", "network", "create", "--driver", "bridge", "--internal", "--subnet",
             "172.29.78.0/24", "--opt", "com.docker.network.bridge.name="+BRIDGE, NET)
         network = True
+        if a.routable_n3:
+            run("docker", "network", "create", "--driver", "bridge", "--internal", "--subnet", "172.29.79.0/24", N3_NET)
+            n3_network = True
         stage = "CAPTURE"
         pcap = private/"setup.pcapng"
         with pcap.open("wb") as stream, (private/"capture.log").open("w") as log:
@@ -153,6 +181,18 @@ def main():
             if capture.poll() != 0:
                 raise RuntimeError("Capture did not complete")
         live()
+        if a.routable_n3:
+            stage = "N3_F1U_SOCKET_CHECK"
+            raw = run("docker", "exec", NET+"-cu", "cat", "/proc/net/udp")
+            bound = udp2152_bind_addresses(raw)
+            if not {IP["cu"], N3_IP["cu"]}.issubset(bound) or "0.0.0.0" in bound:
+                raise RuntimeError("Missing independent CU UDP/2152 N3 and F1-U endpoints: "+str(sorted(bound)))
+            for role in ("cu", "amf"):
+                attached = run("docker", "inspect", "--format", "{{json .NetworkSettings.Networks}}", NET+"-"+role)
+                if json.loads(attached)[N3_NET]["IPAddress"] != N3_IP[role]:
+                    raise RuntimeError("Missing independent N3 test network endpoint")
+            result["n3_f1u_distinct_udp2152_binds"] = True
+            result["n3_f1u_test_addresses"] = {"n3": N3_IP["cu"], "f1u": IP["cu"]}
         stage = "DECODE"
         if not 128 <= pcap.stat().st_size <= 5*1024*1024:
             raise RuntimeError("Invalid bounded wire capture")
@@ -186,6 +226,12 @@ def main():
         if network:
             try:
                 run("docker","network","rm",NET)
+            except Exception:
+                rc = 1
+                result.update(status="FAIL", stage="CLEANUP")
+        if n3_network:
+            try:
+                run("docker", "network", "rm", N3_NET)
             except Exception:
                 rc = 1
                 result.update(status="FAIL", stage="CLEANUP")

@@ -69,7 +69,9 @@ jobs:
             helm template "$prefix-$role" "$chart/$role" --set-string image.reference="$img" --set-string image.pullPolicy=Never > "$RUNNER_TEMP/oran-render/$role.yaml"
           done
           docker image inspect "$CORE_IMAGE" --format '{{.Id}} {{json .RepoDigests}}' >> "$RUNNER_TEMP/oran-evidence/image-ids.txt"
-          python3 -u scripts/experiments/oran_signaling.py --implementation "$IMPL" --rendered "$RUNNER_TEMP/oran-render" --out "$RUNNER_TEMP/oran-evidence" --cu-image "$cu" --du-image "$du" --core-image "$CORE_IMAGE"
+          extra=()
+          if [ "$IMPL" = srsran ]; then extra+=(--routable-n3); fi
+          python3 -u scripts/experiments/oran_signaling.py --implementation "$IMPL" --rendered "$RUNNER_TEMP/oran-render" --out "$RUNNER_TEMP/oran-evidence" --cu-image "$cu" --du-image "$du" --core-image "$CORE_IMAGE" "${extra[@]}"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
