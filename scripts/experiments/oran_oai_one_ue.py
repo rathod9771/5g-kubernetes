@@ -16,7 +16,7 @@ import yaml
 
 
 def align_core_session(directory):
-    """Align the isolated IPv4 pool, DNN and SMF advertisement with the test SIM."""
+    """Align the isolated IPv4 pool and SMF/NSSF slice selection with the test SIM."""
     for nf in ("smf", "upf"):
         path = pathlib.Path(directory) / (nf + ".yaml")
         obj = yaml.safe_load(path.read_text())
@@ -28,6 +28,15 @@ def align_core_session(directory):
         else:
             section["session"][0]["dev"] = "ogstun"
         path.write_text(yaml.safe_dump(obj, sort_keys=False))
+    # Open5GS 2.7.2 NSSF requires exact S-NSSAI -> NSI mapping.
+    # Run 48505288037 explicitly failed "Cannot find NSI by S-NSSAI".
+    # The isolated NRF binds 127.0.0.10:7777 in frozen core_config.py.
+    path = pathlib.Path(directory) / "nssf.yaml"
+    obj = yaml.safe_load(path.read_text())
+    client = obj["nssf"]["sbi"].setdefault("client", {})
+    client["nsi"] = [{"uri": "http://127.0.0.10:7777",
+                      "s_nssai": {"sst": 1, "sd": "010203"}}]
+    path.write_text(yaml.safe_dump(obj, sort_keys=False))
 
 
 def build(opts):
