@@ -63,6 +63,10 @@ def render_config(path, implementation, role, routable_n3=False):
     if not cfg["e2"].get("e2sm_kpm_enabled") or cfg["e2"].get("e2sm_rc_enabled"):
         raise RuntimeError("Expected KPM-only E2 profile")
     cfg["log"].update(filename="stdout", all_level="info")
+    # Preserve initial protocol diagnostics rather than flood logs with idle ZMQ samples.
+    if role == "du":
+        cfg["log"]["all_level"] = "warning"
+    cfg["log"]["e2_level"] = "debug"
     if role == "cu":
         if "ngu" in cfg["cu_up"]:
             raise RuntimeError("Review changed N3 configuration")
@@ -219,15 +223,44 @@ def main():
                 raise RuntimeError("Missing ordered wire exchange: "+request)
         stage = "E2_SETUP"
         e2 = {}
+        # tshark reassembles SCTP fragmented DATA, unlike the historical APER
+        # envelope parser. Validate the installed dissector fields first.
+        fields = run("tshark", "-G", "fields", timeout=60)
+        available = {line.split("\t")[2] for line in fields.splitlines()
+                     if line.startswith("F\t") and len(line.split("\t")) > 2}
+        def field(name):
+            matches = [f for f in available if f.lower() == ("e2ap."+name+"_element").lower()]
+            if len(matches) != 1:
+                raise RuntimeError("Missing unique tshark E2AP field: "+name)
+            return matches[0]
         for role in ("cu", "du"):
             wire = parse_e2_setup_sctp(pcap, IP[role], RIC_IP)
             req = wire["e2_setup_requests"]; rsp = wire["e2_setup_responses"]
-            if not req or not rsp or min(x["frame"] for x in req) >= min(x["frame"] for x in rsp):
-                raise RuntimeError("Missing ordered E2 Setup wire exchange for "+role)
-            e2[role] = {"request_count": len(req), "response_count": len(rsp)}
+            def decode(name, src, dst, port_expr):
+                expr = f"{field(name)} && ip.src == {src} && ip.dst == {dst} && {port_expr}"
+                return sorted(set(map(int, run("tshark", "-n", "-r", pcap, "-d", "sctp.port==36421,e2ap",
+                    "-Y", expr, "-T", "fields", "-e", "frame.number").splitlines())))
+            req_frames = decode("E2setupRequest",IP[role],RIC_IP,"sctp.dstport == 36421")
+            rsp_frames = decode("E2setupResponse",RIC_IP,IP[role],"sctp.srcport == 36421")
+            e2[role] = {"request_count": len(req_frames), "response_count": len(rsp_frames),
+                        "aper_request_count":len(req),"aper_response_count":len(rsp)}
+            result["e2_setup_wire"] = e2
+            print("E2 decode "+role+": "+json.dumps(e2[role]),flush=True)
+            if not req_frames or not rsp_frames or min(req_frames) >= min(rsp_frames):
+                summary = run("tshark","-n","-r",pcap,"-d","sctp.port==36421,e2ap",
+                              "-Y","sctp.port == 36421","-T","fields","-e","frame.number","-e","ip.src","-e","ip.dst","-e","_ws.col.Info",check=False)
+                print(summary[-10000:],flush=True)
+                raise RuntimeError("Missing ordered E2 Setup decoded exchange for "+role)
+            agent = run("docker","logs",NET+"-"+role,check=False,combined=True)
+            if not re.search(r"E2 Setup procedure successful|Received E2 Setup Response",agent,re.I):
+                raise RuntimeError("Missing local E2 success confirmation for "+role)
         ric_output.flush()
         if not re.search(r"E2.?SETUP.?REQUEST|E2.?Setup.?Req", (private/"ric.log").read_text(errors="replace"), re.I):
             raise RuntimeError("RIC log lacks E2 Setup request corroboration")
+        ric_text = (private/"ric.log").read_text(errors="replace")
+        if not re.search(r"PLMN\s+208\.93\s+Node ID.*RAN type ngran_gNB(?:\s|$)",ric_text) or not re.search(r"PLMN\s+208\.93\s+Node ID.*RAN type ngran_gNB_DU",ric_text):
+            raise RuntimeError("Expected correct CU and DU PLMN in RIC logs")
+        result["e2_identity_plmn"] = "20893"
         result["e2_setup_wire"] = e2
         result.update(status="NGAP_F1AP_E2_SETUP_WIRE_PASS", frame_counts={k:len(v) for k,v in observed.items()},
                       capture_sha256=hashlib.sha256(pcap.read_bytes()).hexdigest())

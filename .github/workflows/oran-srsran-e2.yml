@@ -15,7 +15,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 115
     env:
-      SRS_IMAGE: oran-srsran:25.04.0-11c9bbabb6
+      SRS_IMAGE: oran-srsran:25.04.0-11c9bbabb6-e2plmn
+      SRS_E2_PLMN_FIX: "1"
       CORE_IMG: docker.io/gradiant/open5gs@sha256:f8a3aa0115c5cf97a7a757e35a7ee78f5f8dae0d842e0f09c14d4d7597ad6ff3
     steps:
       - uses: actions/checkout@v4
@@ -41,6 +42,7 @@ jobs:
         run: |
           set -euo pipefail
           docker image inspect "$SRS_IMAGE" --format '{{.Id}}' > "$RUNNER_TEMP/oran-e2-evidence/image-ids.txt"
+          cat "$RUNNER_TEMP/hcransrs-build/e2-plmn-patch.sha256" >> "$RUNNER_TEMP/oran-e2-evidence/image-ids.txt"
           for role in cu du; do
             helm template "srsran-$role" "helm/srsran-oran/$role" --set-string image.reference="$SRS_IMAGE" --set-string image.pullPolicy=Never -f "helm/srsran-oran/$role/values-e2.yaml" --set-string e2.ricAddress=172.29.78.1 --set e2.rcEnabled=false > "$RUNNER_TEMP/oran-e2-render/$role.yaml"
           done

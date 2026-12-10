@@ -27,6 +27,12 @@ git -C "$SOURCE" checkout --detach FETCH_HEAD
 test "$(git -C "$SOURCE" rev-parse HEAD)" = "${META[1]}"
 test -z "$(git -C "$SOURCE" status --porcelain)"
 printf '%s\n' "${META[0]}" "${META[1]}" > "$OUT/source-pin.txt"
+if [ "${SRS_E2_PLMN_FIX:-0}" = 1 ]; then
+  python3 "$ROOT/scripts/experiments/srsran_e2_plmn_fix.py" "$SOURCE"
+  git -C "$SOURCE" diff --check
+  git -C "$SOURCE" diff -- apps/units/o_cu_cp/o_cu_cp_builder.cpp > "$OUT/e2-plmn.patch"
+  sha256sum "$OUT/e2-plmn.patch" > "$OUT/e2-plmn-patch.sha256"
+fi
 docker pull ubuntu:24.04
 BASE="$(docker image inspect ubuntu:24.04 --format '{{index .RepoDigests 0}}')"
 [[ "$BASE" =~ ^(ubuntu|docker.io/library/ubuntu)@sha256:[0-9a-f]{64}$ ]]
