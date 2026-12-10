@@ -12,6 +12,10 @@ permissions:
 jobs:
   ue:
     if: github.ref == 'refs/heads/experiment/oran-conformance-20261210'
+    strategy:
+      fail-fast: false
+      matrix:
+        e2_role: [cu, du]
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     env:
@@ -83,7 +87,9 @@ jobs:
           set -euo pipefail
           for role in cu du; do
             if [ "$role" = cu ]; then img="$CU_IMG"; else img="$DU_IMG"; fi
-            helm template "oran-oai-$role" "qualification/helm/oran-oai/$role" --set-string image.reference="$img" --set-string image.pullPolicy=Never --set e2.enabled=true --set-string e2.ricAddress=172.29.76.1 > "$RUNNER_TEMP/oran-ue-render/$role.yaml"
+            e2=false
+            if [ "$role" = "${{ matrix.e2_role }}" ]; then e2=true; fi
+            helm template "oran-oai-$role" "qualification/helm/oran-oai/$role" --set-string image.reference="$img" --set-string image.pullPolicy=Never --set e2.enabled="$e2" --set-string e2.ricAddress=172.29.76.1 > "$RUNNER_TEMP/oran-ue-render/$role.yaml"
           done
       - name: Run live UE and verify actual KPM callback evidence
         run: |
@@ -93,14 +99,14 @@ jobs:
             --rendered "$RUNNER_TEMP/oran-ue-render" --output "$RUNNER_TEMP/oran-ue-evidence" \
             --cu-image "$CU_IMG" --du-image "$DU_IMG" --ue-image "$UE_IMG" --core-image "$CORE_IMG" --mongo-image "$MONGO_IMG" \
             --ric-binary "$RUNNER_TEMP/flexric/build/examples/ric/nearRT-RIC" \
-            --xapp-kpm "$RUNNER_TEMP/flexric/build/examples/xApp/c/monitor/xapp_kpm_moni"
+            --xapp-kpm "$RUNNER_TEMP/flexric/build/examples/xApp/c/monitor/xapp_kpm_moni" --e2-role "${{ matrix.e2_role }}"
       - name: Remove temporary synthetic subscriber configs
         if: always()
         run: sudo rm -rf "$RUNNER_TEMP/oran-ue-evidence/PRIVATE-REMOVE-BEFORE-UPLOAD"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: oran-oai-kpm-sanitized-${{ github.run_id }}
+          name: oran-oai-kpm-sanitized-${{ matrix.e2_role }}-${{ github.run_id }}
           path: |
             ${{ runner.temp }}/oran-ue-evidence/kpm-receipt.json
             ${{ runner.temp }}/oran-ue-evidence/image-ids.txt

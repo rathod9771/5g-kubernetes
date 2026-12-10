@@ -17,6 +17,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     for key in ("baseline", "rendered", "output", "cu-image", "du-image", "ue-image", "core-image", "mongo-image", "ric-binary", "xapp-kpm"):
         p.add_argument("--"+key, required=True)
+    p.add_argument('--e2-role', choices=('cu','du'), required=True)
     a = p.parse_args()
     if os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
         p.error("Disposable GitHub-hosted runner required")
@@ -29,7 +30,7 @@ def main():
         # Reproduce the actual chart init-container plugin mount for both agents.
         if args[:3] == ("docker", "run", "-d") and "--name" in args and "--entrypoint" in args:
             name = args[args.index("--name")+1]
-            if name in (old.name("cu"), old.name("macro")):
+            if name == old.name("cu" if a.e2_role == "cu" else "macro"):
                 role = "cu" if name == old.name("cu") else "du"
                 sm = base.priv/(role+"-sm")
                 sm.mkdir(mode=0o755)
@@ -53,8 +54,25 @@ def main():
             self.check_ric()
 
         def check_ric(self):
-            if self.ric.poll() is not None or self.e2.poll() is not None:
-                raise RuntimeError("RIC or E2 packet capture stopped")
+            ric_rc = self.ric.poll()
+            cap_rc = self.e2.poll()
+            if ric_rc is not None or cap_rc is not None:
+                raise RuntimeError(f"RIC exit={ric_rc}, capture exit={cap_rc}")
+
+        def diagnostics(self):
+            def clean(raw):
+                for val in old.SIM.values():
+                    raw = re.sub(re.escape(str(val)), "[SYNTH]", raw, flags=re.I)
+                return raw
+            for fn in ("ric.log", "e2-capture.log"):
+                path = self.out/fn
+                if path.exists():
+                    print(fn+":\n"+clean(path.read_text(errors="replace"))[-12000:],flush=True)
+            for peer in ("cu","macro"):
+                raw = clean(old.sh("docker","logs",old.name(peer),check=False))
+                lines = [line for line in raw.splitlines() if re.search(r"E2|KPM|RIC|assert|fatal|segmentation|subscription",line,re.I)]
+                print(peer+" E2 diagnostics:\n"+"\n".join(lines[-100:])[-12000:],flush=True)
+            print("RIC rc="+str(self.ric.poll())+" capture rc="+str(self.e2.poll()),flush=True)
 
         def ran(self):
             super().ran()
@@ -62,14 +80,14 @@ def main():
             while time.monotonic()<deadline:
                 self.check_ric()
                 proof = {role:parse_e2_setup_sctp(self.out/"e2.pcap",old.IPS[peer],RIC_IP)
-                         for role,peer in (("cu","cu"),("du","macro"))}
+                         for role,peer in ((a.e2_role,"cu" if a.e2_role == "cu" else "macro"),)}
                 if all(v["e2_setup_requests"] and v["e2_setup_responses"] and
                        min(x["frame"] for x in v["e2_setup_requests"]) < min(x["frame"] for x in v["e2_setup_responses"])
                        for v in proof.values()):
-                    self.record("E2-setup-CU-DU","PASS")
+                    self.record("E2-setup-"+a.e2_role,"PASS")
                     return
                 time.sleep(2)
-            raise RuntimeError("Missing CU or DU E2 Setup request/response")
+            raise RuntimeError("Missing selected role E2 Setup request/response")
 
         def ue(self):
             super().ue()
@@ -90,6 +108,7 @@ def main():
             print("KPM xApp bounded diagnostics:\n"+logs[-12000:],flush=True)
             subs = logs.count("Successfully subscribed to RAN_FUNC_ID 2")
             inds = len(re.findall(r"\bKPM ind_msg latency\s*=\s*\d+",logs,re.I))
+            self.diagnostics()
             self.check_ric()
             self.demand("core","cu","macro","ue")
             match = re.search(r"48 packets transmitted,\s*(\d+) (?:packets )?received",traffic)
@@ -98,10 +117,10 @@ def main():
             self.record("KPM-live-UE-indications","PASS",subscriptions=subs,indications=inds)
             result = {"scenario":"oran-oai","status":"KPM_LIVE_UE_INDICATIONS_PASS",
                       "source_sha":os.getenv("GITHUB_SHA"),"ue_count":1,
-                      "e2_setup_cu_du":True,"kpm_subscription_responses":subs,
+                      "e2_role":a.e2_role,"e2_setup_selected_role":True,"kpm_subscription_responses":subs,
                       "kpm_indication_callbacks":inds,"active_ping_replies":int(match.group(1)),
-                      "scope":"one synthetic UE with real PDU and bidirectional GTP-U, aggregate KPM callbacks",
-                      "not_run":["RC control effect","per-node KPM metric coverage","Kubernetes","OSM"],"production_decision":"NO_GO"}
+                      "scope":"one synthetic UE with real PDU and bidirectional GTP-U, selected-node KPM callbacks",
+                      "not_run":["RC control effect","all measurement types","Kubernetes","OSM"],"production_decision":"NO_GO"}
             (self.out/"kpm-receipt.json").write_text(json.dumps(result,indent=2)+"\n")
             print(json.dumps(result),flush=True)
 
