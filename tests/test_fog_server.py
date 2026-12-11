@@ -200,9 +200,28 @@ class APITests(unittest.TestCase):
             self.assertEqual(future.result()[0], 200)
 
     def test_counters_are_exact_under_concurrent_processing(self):
+        # A client can finish reading before the server worker releases its
+        # admission slot. Unpaced replacement requests may legitimately get
+        # 503 even with three client threads. Exercise three concurrent calls
+        # per wave and wait for all four server slots to drain between waves.
+        # The separate saturation test still requires a real 503 at capacity.
+        def drain_workers():
+            acquired = 0
+            try:
+                for _ in range(self.app.MAX_REQUESTS):
+                    self.assertTrue(self.server.slots.acquire(timeout=3),
+                                    'Fog worker did not release admission slot')
+                    acquired += 1
+            finally:
+                for _ in range(acquired):
+                    self.server.slots.release()
+
         with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
-            results=list(pool.map(lambda _:self.request('/process', b'{"values":[1,2]}'), range(30)))
-        self.assertTrue(all(r[0]==200 for r in results))
+            for wave in range(10):
+                with self.subTest(wave=wave):
+                    results = list(pool.map(lambda _: self.request('/process', b'{"values":[1,2]}'), range(3)))
+                    self.assertEqual([r[0] for r in results], [200, 200, 200])
+                    drain_workers()
         values=dict(line.split() for line in self.request('/metrics')[1].splitlines() if not line.startswith('#'))
         self.assertEqual(values['fog_processed_values_total'], '60')
         self.assertEqual(values['fog_requests_total'], '31')
