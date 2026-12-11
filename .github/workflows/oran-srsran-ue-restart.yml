@@ -5,6 +5,7 @@ on:
     paths:
       - .github/workflows/oran-srsran-ue-restart.yml
       - scripts/experiments/oran_srsran_ue_restart.py
+      - scripts/experiments/srsran_zmq_reconnect_fix.py
       - scripts/experiments/oran_oai_one_ue.py
       - helm/srsran-oran/**
   workflow_dispatch:
@@ -16,7 +17,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 115
     env:
-      SRS_IMAGE: oran-srsran:25.04.0-11c9bbabb6
+      SRS_IMAGE: oran-srsran:25.04.0-11c9bbabb6-zmq-reconnect
+      SRS_ZMQ_RECONNECT_FIX: "1"
       UE_IMG: oaisoftwarealliance/oai-nr-ue:2026.w25
       CORE_IMG: docker.io/gradiant/open5gs@sha256:f8a3aa0115c5cf97a7a757e35a7ee78f5f8dae0d842e0f09c14d4d7597ad6ff3
       MONGO_IMG: docker.io/library/mongo@sha256:8b6d8f5bbedb25cb73517b65cf99f13aeb75ad5b157a56c479287a840bbad3ac
@@ -85,5 +87,7 @@ jobs:
             ${{ runner.temp }}/oran-ue-evidence/receipt.json
             ${{ runner.temp }}/oran-ue-evidence/image-ids.txt
             ${{ runner.temp }}/oran-ue-evidence/source-pins.txt
+            ${{ runner.temp }}/hcransrs-build/zmq-reconnect.patch
+            ${{ runner.temp }}/hcransrs-build/zmq-reconnect-patch.sha256
           if-no-files-found: warn
           retention-days: 14

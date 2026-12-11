@@ -39,9 +39,18 @@ jobs:
           sudo apt-get update -qq
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tcpdump tshark
           test -d /proc/net/sctp || sudo modprobe sctp
-          for image in oaisoftwarealliance/oai-gnb:2026.w13 oaisoftwarealliance/oai-gnb:2026.w25 docker.io/gradiant/open5gs@sha256:f8a3aa0115c5cf97a7a757e35a7ee78f5f8dae0d842e0f09c14d4d7597ad6ff3; do
-            docker pull "$image"
+          CORE_PIN=docker.io/gradiant/open5gs@sha256:f8a3aa0115c5cf97a7a757e35a7ee78f5f8dae0d842e0f09c14d4d7597ad6ff3
+          CORE_LOCAL=localhost/oran-ci/open5gs:2.7.2-f8a3aa0115c5
+          docker pull "$CORE_PIN"
+          docker tag "$CORE_PIN" "$CORE_LOCAL"
+          test "$(docker image inspect "$CORE_PIN" --format '{{.Id}}')" = "$(docker image inspect "$CORE_LOCAL" --format '{{.Id}}')"
+          for image in oaisoftwarealliance/oai-gnb:2026.w13 oaisoftwarealliance/oai-gnb:2026.w25 "$CORE_LOCAL"; do
+            if [ "$image" != "$CORE_LOCAL" ]; then docker pull "$image"; fi
             kind load docker-image "$image" --name oran-ci
+            expected="$(docker image inspect "$image" --format '{{.Id}}')"
+            actual="$(docker exec oran-ci-control-plane crictl inspecti "$image" | python3 -c 'import json,sys; print(json.load(sys.stdin)["status"]["id"])')"
+            test "$expected" = "$actual"
+            printf '%s %s\n' "$image" "$actual" >> "$RUNNER_TEMP/oran-k8s-image-proof.txt"
           done
       - name: Start actual Helm RAN workloads and decode signaling
         run: python3 -u scripts/experiments/oran_k8s_oai_signaling.py
@@ -53,6 +62,8 @@ jobs:
         if: always()
         with:
           name: oran-k8s-oai-signaling-${{ github.run_id }}
-          path: ${{ runner.temp }}/oran-k8s-oai-receipt.json
+          path: |
+            ${{ runner.temp }}/oran-k8s-oai-receipt.json
+            ${{ runner.temp }}/oran-k8s-image-proof.txt
           if-no-files-found: warn
           retention-days: 14

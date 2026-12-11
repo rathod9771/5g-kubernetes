@@ -12,7 +12,7 @@ import yaml
 ROOT=Path(__file__).resolve().parents[2]
 CTX="kind-oran-ci"
 NS="oran-oai-live"
-CORE="docker.io/gradiant/open5gs@sha256:f8a3aa0115c5cf97a7a757e35a7ee78f5f8dae0d842e0f09c14d4d7597ad6ff3"
+CORE="localhost/oran-ci/open5gs:2.7.2-f8a3aa0115c5"
 CU="oaisoftwarealliance/oai-gnb:2026.w13"
 DU="oaisoftwarealliance/oai-gnb:2026.w25"
 
@@ -135,13 +135,15 @@ def main():
         receipt={"status":"OAI_KUBERNETES_NGAP_F1AP_WIRE_PASS","source_sha":os.getenv("GITHUB_SHA"),
             "kubernetes_version":json.loads(sh("kubectl","--context",CTX,"version","-o","json"))["serverVersion"]["gitVersion"],
             "wire_frames":proof,"capture_sha256":hashlib.sha256(pcap.read_bytes()).hexdigest(),
-            "pod_image_ids":image_ids,"no_container_restarts":True,"cleanup":True,
+            "pod_image_ids":image_ids,"core_source_digest":"sha256:f8a3aa0115c5cf97a7a757e35a7ee78f5f8dae0d842e0f09c14d4d7597ad6ff3","no_container_restarts":True,"cleanup":True,
             "scope":"NRF AMF CU DU signaling; no UE, PDU, E2, KPM, RC or OSM",
             "production_decision":"NO_GO"}
         (out/"oran-k8s-oai-receipt.json").write_text(json.dumps(receipt,indent=2)+"\n")
         print(json.dumps(receipt),flush=True)
     except Exception:
         print(kub("get","pods,svc,endpoints","-o","wide",check=False),flush=True)
+        print(kub("get","events","--sort-by=.lastTimestamp",check=False),flush=True)
+        print(sh("docker","exec","oran-ci-control-plane","crictl","images",check=False),flush=True)
         for label in labels:
             print(label+" diagnostics:\n"+kub("logs","-l","app="+label,"--tail=80",check=False)[-6000:],flush=True)
         raise
