@@ -17,7 +17,6 @@ k.NS="oran-oai-ue-ci"
 MONGO="localhost/oran-ci/mongo:6-frozen"
 UE="localhost/oran-ci/oai-nr-ue:frozen"
 CORE=k.CORE
-BASELINE=k.ROOT.parent/"baseline"/"experiments/oai-ngap-2026w13/stage4k"
 # Workflow checks out the frozen harness inside the qualification workspace.
 BASELINE=k.ROOT/"baseline"/"experiments/oai-ngap-2026w13/stage4k"
 
@@ -158,7 +157,7 @@ exit 1
         ips={label:k.pod_for(label)["status"]["podIP"] for label in labels}
         cu=ips["oran-oai-cu"];du=ips["oran-oai-du"];core=ips["qualification-core"]
         def frames(expr):
-            raw=k.sh("tshark","-n","-r",str(pcap),"-Y",expr,"-T","fields","-e","frame.number")
+            raw=k.sh("tshark","-n","-r",str(pcap),"-d","udp.port==38472,gtp","-Y",expr,"-T","fields","-e","frame.number")
             return sorted(set(map(int,raw.splitlines())))
         counts={}
         for name,src,dst,port in (("f1u_ul",du,cu,38472),("f1u_dl",cu,du,38472),("ngu_ul",cu,core,2152),("ngu_dl",core,cu,2152)):
