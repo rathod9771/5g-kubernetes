@@ -10,6 +10,7 @@ import sys
 import subprocess
 import time
 import yaml
+import xml.etree.ElementTree as ET
 from cloudran_oai_one_ue import build as build_common
 
 N3_NET = "hcran-srsran-ue-n3"
@@ -30,6 +31,35 @@ def analyze_user_plane(path, frames, ips):
             teids[k].add(f"{teid:08x}")
     return {"G_PDU_counts": counts, "TEIDs": {k: sorted(v) for k, v in teids.items()},
             "pcap_sha256": hashlib.sha256(Path(path).read_bytes()).hexdigest()}
+
+def small_ue_capability(source, destination):
+    """Adapt only the 30 kHz/20 MHz feature-set pair to the 10 MHz trial.
+
+    OAI handle_mac_uecap_info uses matching SCS and channel bandwidth.
+    Preserve feature-set indices and all other fields. Do not change the
+    binary or bypass its PDSCH/TBS-LBRM assertion.
+    """
+    tree = ET.parse(source)
+    root = tree.getroot()
+    for direction, suffix in (("Downlink", "DL"), ("Uplink", "UL")):
+        entries = root.findall(".//FeatureSet"+direction+"PerCC")
+        matching = []
+        for index, entry in enumerate(entries, 1):
+            scs = entry.find("supportedSubcarrierSpacing"+suffix)
+            band = entry.find("supportedBandwidth"+suffix+"/fr1")
+            if scs is None or band is None or scs.find("kHz30") is None:
+                continue
+            if band.find("mhz10") is not None:
+                raise RuntimeError("Unexpected existing 10 MHz capability")
+            if band.find("mhz20") is not None:
+                matching.append((index, band.find("mhz20")))
+        if len(matching) != 1 or matching[0][0] != 7:
+            raise RuntimeError("Pinned 30 kHz capability feature-set identity drift")
+        matching[0][1].tag = "mhz10"
+    tree.write(destination, encoding="UTF-8", xml_declaration=True)
+    destination.chmod(0o644)
+    return hashlib.sha256(destination.read_bytes()).hexdigest()
+
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
@@ -162,6 +192,14 @@ def main():
             du_config = yaml.safe_load((self.priv/(du+".yaml")).read_text())
             if du_config["ru_sdr"]["srate"] != expected_rate:
                 raise RuntimeError("DU and UE sample rates must match")
+            capability = Path(a.uecap).resolve()
+            if du == "small":
+                source = capability
+                capability = self.priv/"uecap-small-10mhz.xml"
+                self.small_capability_sha = small_ue_capability(source, capability)
+                self.record("HCRAN-SMALL-UE-CAPABILITY", "PASS", feature_set_id=7,
+                            bandwidth_mhz=10, scs_khz=30, sha256=self.small_capability_sha,
+                            scope="test capability adaptation, not independent RF capability certification")
             conf = self.priv/(peer+".conf")
             conf.write_text('uicc0 = { imsi = "'+sim["imsi"]+'"; key = "'+sim["key"]+'"; opc = "'+sim["opc"]+'"; pdu_sessions = ({ dnn = "internet"; nssai_sst = 1; nssai_sd = 0x010203; }); };\n'
                             'device = { name = "oai_zmqdevif"; };\n'
@@ -170,7 +208,7 @@ def main():
             conf.chmod(0o600)
             sh("docker", "run", "-d", "--name", old.name(peer), "--network", "container:"+old.name(du),
                "--cap-add", "NET_ADMIN", "--device", "/dev/net/tun", "--memory", "3g",
-               "-v", str(conf)+":/tmp/ue.conf:ro", "-v", str(Path(a.uecap).resolve())+":/tmp/uecap.xml:ro",
+               "-v", str(conf)+":/tmp/ue.conf:ro", "-v", str(capability)+":/tmp/uecap.xml:ro",
                "--entrypoint", "/opt/oai-nr-ue/bin/nr-uesoftmodem", a.ue_image, "-O", "/tmp/ue.conf")
             self.record("HCRAN-"+peer+"-started", "PASS", prbs=rb,
                         threequarter_fs=threequarter_fs, sample_rate_msps=expected_rate)
@@ -247,7 +285,8 @@ def main():
                     "ue_ips":[first,second],"each_ue_icmp":"6/6","per_du":per_du,
                     "two_ngu_teids_each_direction":True,"ric":"NOT_USED",
                     "srsran_image_scope":"pinned source equivalent CI build",
-                    "radio_scope":"test-only CSI/PUCCH, gain and sample-rate adaptation; no production chart changes",
+                    "radio_scope":"test-only CSI/PUCCH, gain, sample-rate and small UE capability adaptation; no production chart changes",
+                    "small_ue_capability":{"feature_set_id":7,"bandwidth_mhz":10,"scs_khz":30,"sha256":self.small_capability_sha},
                     "small_pucch":{"harq_per_ue_set":4,"cell_harq_sets":1,"cell_sr_resources":2,"estimated_prbs":4,"bwp_prbs":24,"prach_prbs":12,"guardband_prbs_each_side":3,"prach_placement":"automatic"},
                     "mobility":"NOT_RUN","kubernetes_runtime":"NOT_RUN","production_decision":"NO_GO"}
             (self.out/"receipt.json").write_text(json.dumps(result,indent=2)+"\n")
