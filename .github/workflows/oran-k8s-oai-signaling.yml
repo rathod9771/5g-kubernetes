@@ -1,0 +1,58 @@
+name: O-RAN OAI live Kubernetes NGAP F1AP signaling
+on:
+  push:
+    branches: [experiment/oran-conformance-20261210]
+    paths:
+      - .github/workflows/oran-k8s-oai-signaling.yml
+      - scripts/experiments/oran_k8s_oai_signaling.py
+      - experiments/oran-signaling/**
+      - helm/oran-oai/**
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  lifecycle:
+    if: github.ref == 'refs/heads/experiment/oran-conformance-20261210'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      KUBECONFIG: /tmp/oran-ci-kubeconfig
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.21.0
+      - name: Start disposable Kubernetes
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          go install sigs.k8s.io/kind@v0.27.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          "$(go env GOPATH)/bin/kind" create cluster --name oran-ci --kubeconfig "$KUBECONFIG" --wait 120s
+          kubectl --context kind-oran-ci get nodes
+          python3 -m pip install --disable-pip-version-check PyYAML==6.0.2
+      - name: Load approved experiment images and packet decoder
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tcpdump tshark
+          test -d /proc/net/sctp || sudo modprobe sctp
+          for image in oaisoftwarealliance/oai-gnb:2026.w13 oaisoftwarealliance/oai-gnb:2026.w25 docker.io/gradiant/open5gs@sha256:f8a3aa0115c5cf97a7a757e35a7ee78f5f8dae0d842e0f09c14d4d7597ad6ff3; do
+            docker pull "$image"
+            kind load docker-image "$image" --name oran-ci
+          done
+      - name: Start actual Helm RAN workloads and decode signaling
+        run: python3 -u scripts/experiments/oran_k8s_oai_signaling.py
+      - name: Destroy disposable cluster
+        if: always()
+        run: |
+          if command -v kind >/dev/null; then kind delete cluster --name oran-ci --kubeconfig "$KUBECONFIG"; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: oran-k8s-oai-signaling-${{ github.run_id }}
+          path: ${{ runner.temp }}/oran-k8s-oai-receipt.json
+          if-no-files-found: warn
+          retention-days: 14

@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""Live OAI CU/DU Helm pods and Open5GS NRF/AMF on an isolated kind cluster."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import time
+import yaml
+
+ROOT=Path(__file__).resolve().parents[2]
+CTX="kind-oran-ci"
+NS="oran-oai-live"
+CORE="docker.io/gradiant/open5gs@sha256:f8a3aa0115c5cf97a7a757e35a7ee78f5f8dae0d842e0f09c14d4d7597ad6ff3"
+CU="oaisoftwarealliance/oai-gnb:2026.w13"
+DU="oaisoftwarealliance/oai-gnb:2026.w25"
+
+def sh(*args,timeout=180,check=True):
+    p=subprocess.run(args,text=True,capture_output=True,timeout=timeout)
+    if p.returncode and check:
+        raise RuntimeError(f"{args[0]} {args[1:4]}: {p.stderr[-3000:]}")
+    return p.stdout
+def kub(*args,**kwargs):
+    return sh("kubectl","--context",CTX,"-n",NS,*args,**kwargs)
+def apply(obj):
+    subprocess.run(["kubectl","--context",CTX,"-n",NS,"apply","-f","-"],
+                   input=yaml.safe_dump(obj),text=True,check=True,timeout=60)
+def helm(*args):
+    return sh("helm","--kube-context",CTX,"-n",NS,*args)
+def pod_for(label):
+    data=json.loads(kub("get","pods","-l","app="+label,"-o","json"))
+    if len(data["items"])!=1: raise RuntimeError("Unexpected pod count: "+label)
+    return data["items"][0]
+def demand(labels):
+    for label in labels:
+        pod=pod_for(label)
+        if pod["status"].get("phase")!="Running":
+            raise RuntimeError(label+" pod not running")
+        for status in pod["status"].get("containerStatuses",[]):
+            if status["restartCount"] or "running" not in status["state"]:
+                raise RuntimeError(label+" container not continuously running")
+def wait_pod(label):
+    kub("wait","--for=condition=Ready","pod","-l","app="+label,"--timeout=120s",timeout=135)
+def service(name,app,port,proto):
+    apply({"apiVersion":"v1","kind":"Service","metadata":{"name":name},
+           "spec":{"selector":{"app":app},"ports":[{"name":"transport","port":port,"targetPort":port,"protocol":proto}]}})
+    return json.loads(kub("get","svc",name,"-o","json"))["spec"]["clusterIP"]
+def core(role,nrf_ip=None):
+    raw=(ROOT/"experiments/oran-signaling"/(role+".yaml")).read_text()
+    raw=raw.replace('mcc: "001"','mcc: "208"').replace('mnc: "01"','mnc: "93"')
+    raw=raw.replace("172.29.73.11","POD_IP" if role=="nrf" else nrf_ip)
+    if role=="amf":
+        raw=raw.replace("172.29.73.10","POD_IP").replace("        - sst: 1",'        - sst: 1\n          sd: "010203"')
+    label="qualification-"+role
+    apply({"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":label},"data":{"config.yaml":raw}})
+    apply({"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":label},
+        "spec":{"replicas":1,"selector":{"matchLabels":{"app":label}},
+        "template":{"metadata":{"labels":{"app":label}},"spec":{"containers":[{
+        "name":role,"image":CORE,"imagePullPolicy":"Never",
+        "env":[{"name":"POD_IP","valueFrom":{"fieldRef":{"fieldPath":"status.podIP"}}}],
+        "command":["/bin/sh","-ec",f'sed "s/POD_IP/${{POD_IP}}/g" /input/config.yaml > /tmp/core.yaml; exec /opt/open5gs/bin/open5gs-{role}d -c /tmp/core.yaml'],
+        "volumeMounts":[{"name":"config","mountPath":"/input","readOnly":True}]}],
+        "volumes":[{"name":"config","configMap":{"name":label}}]}}}})
+    wait_pod(label)
+def main():
+    if os.getenv("GITHUB_ACTIONS")!="true" or os.getenv("RUNNER_ENVIRONMENT")!="github-hosted":
+        raise RuntimeError("Disposable GitHub-hosted runner required")
+    if sh("kubectl","config","current-context").strip()!=CTX or sh("kind","get","clusters").splitlines()!=["oran-ci"]:
+        raise RuntimeError("Unexpected Kubernetes context/cluster")
+    kub("create","namespace",NS)
+    labels=["qualification-nrf","qualification-amf","oran-oai-cu","oran-oai-du"]
+    capture=None
+    out=Path(os.environ["RUNNER_TEMP"])
+    pcap=out/"oran-k8s-setup.pcap"
+    try:
+        nrf_ip=service("qualification-nrf","qualification-nrf",7777,"TCP")
+        amf_service=service("amf-ngap-stable","qualification-amf",38412,"SCTP")
+        core("nrf")
+        core("amf",nrf_ip)
+        time.sleep(5)
+        demand(labels[:2])
+        # Inspect only the isolated kind node; capture via its network namespace.
+        pid=sh("docker","inspect","--format","{{.State.Pid}}","oran-ci-control-plane").strip()
+        if not pid.isdecimal() or int(pid)<=1: raise RuntimeError("Invalid kind node PID")
+        node_ns=sh("sudo","-n","stat","-Lc","%i","/proc/"+pid+"/ns/net").strip()
+        host_ns=sh("sudo","-n","stat","-Lc","%i","/proc/1/ns/net").strip()
+        if not node_ns.isdecimal() or node_ns==host_ns: raise RuntimeError("Node is not isolated")
+        with pcap.open("wb") as stream, (out/"oran-k8s-capture.log").open("w") as log:
+            capture=subprocess.Popen(["sudo","-n","nsenter","-t",pid,"-n","tcpdump","-i","any","-s","0","-U","-w","-",
+                                      "sctp port 38412 or sctp port 38472"],stdout=stream,stderr=log)
+            try:
+                time.sleep(3)
+                if capture.poll() is not None: raise RuntimeError("Packet capture failed")
+                for role,image in (("cu",CU),("du",DU)):
+                    release="oran-oai-"+role
+                    helm("install",release,str(ROOT/"helm/oran-oai"/role),"--set-string","image.reference="+image,
+                         "--set-string","image.pullPolicy=Never","--wait","--timeout","120s")
+                    wait_pod(release)
+                deadline=time.monotonic()+90
+                while time.monotonic()<deadline:
+                    demand(labels)
+                    cu=pod_for("oran-oai-cu")
+                    logs=kub("logs",cu["metadata"]["name"],"--tail=300")
+                    if re.search(r"DU 3584 .*sending F1 Setup Response",logs,re.I): break
+                    time.sleep(2)
+                else: raise RuntimeError("CU F1 Setup Response not observed")
+                time.sleep(3)
+            finally:
+                if capture.poll() is None:
+                    capture.terminate()
+                    try: capture.wait(timeout=8)
+                    except subprocess.TimeoutExpired: capture.kill();capture.wait(timeout=5)
+        demand(labels)
+        ips={l:pod_for(l)["status"]["podIP"] for l in labels}
+        cu_svc=json.loads(kub("get","svc","oran-oai-cu","-o","json"))["spec"]["clusterIP"]
+        # Capture may contain both service and translated endpoint addresses.
+        pairs=(("ngap","NGSetupRequest","NGSetupResponse",ips["oran-oai-cu"],ips["qualification-amf"],amf_service),
+               ("f1ap","F1SetupRequest","F1SetupResponse",ips["oran-oai-du"],ips["oran-oai-cu"],cu_svc))
+        proof={}
+        for proto,req,rsp,client,server,svc in pairs:
+            def frames(msg,expr):
+                raw=sh("tshark","-n","-r",str(pcap),"-Y",f"{proto}.{msg}_element && ({expr})",
+                       "-T","fields","-e","frame.number")
+                return sorted(set(map(int,raw.splitlines())))
+            requests=frames(req,f"ip.src=={client} && (ip.dst=={server} || ip.dst=={svc})")
+            responses=frames(rsp,f"(ip.src=={server} || ip.src=={svc}) && ip.dst=={client}")
+            if not requests or not responses or min(requests)>=min(responses):
+                raise RuntimeError("Missing ordered "+proto+" packet exchange")
+            proof[proto]={"request":requests,"response":responses}
+        image_ids={l:pod_for(l)["status"]["containerStatuses"][0]["imageID"] for l in labels}
+        for role in ("du","cu"):
+            helm("uninstall","oran-oai-"+role,"--wait","--timeout","120s")
+        kub("delete","namespace",NS,"--wait=true","--timeout=120s")
+        receipt={"status":"OAI_KUBERNETES_NGAP_F1AP_WIRE_PASS","source_sha":os.getenv("GITHUB_SHA"),
+            "kubernetes_version":json.loads(sh("kubectl","--context",CTX,"version","-o","json"))["serverVersion"]["gitVersion"],
+            "wire_frames":proof,"capture_sha256":hashlib.sha256(pcap.read_bytes()).hexdigest(),
+            "pod_image_ids":image_ids,"no_container_restarts":True,"cleanup":True,
+            "scope":"NRF AMF CU DU signaling; no UE, PDU, E2, KPM, RC or OSM",
+            "production_decision":"NO_GO"}
+        (out/"oran-k8s-oai-receipt.json").write_text(json.dumps(receipt,indent=2)+"\n")
+        print(json.dumps(receipt),flush=True)
+    except Exception:
+        print(kub("get","pods,svc,endpoints","-o","wide",check=False),flush=True)
+        for label in labels:
+            print(label+" diagnostics:\n"+kub("logs","-l","app="+label,"--tail=80",check=False)[-6000:],flush=True)
+        raise
+if __name__=="__main__":
+    main()
