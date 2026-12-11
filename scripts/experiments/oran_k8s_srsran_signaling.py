@@ -102,15 +102,13 @@ def main():
                     helm("install",release,str(ROOT/"helm/srsran-oran"/role),"--set-string","image.reference="+image,
                          "--set-string","image.pullPolicy=Never",*extra,"--wait","--timeout","120s")
                     wait_pod(release)
-                deadline=time.monotonic()+90
+                # Wire evidence, not a log-tail regex, is the acceptance gate.
+                # Keep bounded capture running after both pods are ready.
+                deadline=time.monotonic()+25
                 while time.monotonic()<deadline:
                     demand(labels)
-                    cu=pod_for("srsran-cu")
-                    logs=kub("exec",cu["metadata"]["name"],"--","tail","-n","300","/tmp/cu.log")
-                    if re.search(r"Tx PDU.*F1SetupResponse",logs,re.I): break
+                    if capture.poll() is not None: raise RuntimeError("Capture stopped unexpectedly")
                     time.sleep(2)
-                else: raise RuntimeError("CU F1 Setup Response not observed")
-                time.sleep(3)
             finally:
                 if capture.poll() is None:
                     capture.terminate()
@@ -130,9 +128,11 @@ def main():
                 return sorted(set(map(int,raw.splitlines())))
             requests=frames(req,f"ip.src=={client} && (ip.dst=={server} || ip.dst=={svc})")
             responses=frames(rsp,f"(ip.src=={server} || ip.src=={svc}) && ip.dst=={client}")
-            if not requests or not responses or min(requests)>=min(responses):
-                raise RuntimeError("Missing ordered "+proto+" packet exchange")
-            proof[proto]={"request":requests,"response":responses}
+            failure=frames("NGSetupFailure" if proto=="ngap" else "F1SetupFailure",f"(ip.src=={server} || ip.src=={svc}) && ip.dst=={client}")
+            proof[proto]={"request":requests,"response":responses,"failure":failure}
+        print("WIRE_OBSERVATION="+json.dumps(proof),flush=True)
+        if any(not p["request"] or not p["response"] or p["failure"] or min(p["request"])>=min(p["response"]) for p in proof.values()):
+            raise RuntimeError("Missing ordered successful NGAP/F1AP exchange")
         image_ids={l:pod_for(l)["status"]["containerStatuses"][0]["imageID"] for l in labels}
         for role in ("du","cu"):
             helm("uninstall","srsran-"+role,"--wait","--timeout","120s")
@@ -152,6 +152,13 @@ def main():
         print(sh("docker","exec","oran-ci-control-plane","crictl","images",check=False),flush=True)
         for label in labels:
             print(label+" diagnostics:\n"+kub("logs","-l","app="+label,"--tail=80",check=False)[-6000:],flush=True)
+        for role in ("cu","du"):
+            raw=kub("exec","deployment/srsran-"+role,"--","cat","/tmp/"+role+".log",check=False)
+            lines=raw.splitlines()
+            relevant=[line for line in lines if re.search(r"NGSetup|F1Setup|SCTP|connect|\\[E\\]|\\[W\\]",line,re.I)]
+            print(role+" file log protocol diagnostics:\n"+"\n".join((lines[:40]+relevant[-100:]+lines[-30:]))[:18000],flush=True)
+        if pcap.exists() and pcap.stat().st_size>24:
+            print("SCTP_WIRE_DIAGNOSTICS:\n"+sh("tshark","-n","-r",str(pcap),"-Y","sctp","-T","fields","-e","frame.number","-e","ip.src","-e","ip.dst","-e","sctp.srcport","-e","sctp.dstport","-e","sctp.chunk_type",check=False)[:16000],flush=True)
         raise
 if __name__=="__main__":
     main()

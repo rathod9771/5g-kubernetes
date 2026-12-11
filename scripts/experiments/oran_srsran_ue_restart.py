@@ -172,21 +172,26 @@ def main():
                 # the unchanged DU process and establish a fresh NAS/PDU context.
                 self.demand(*peers)
                 # Arm exactly one reset after the old UE is gone; no startup retry.
-                sh("docker","exec",old.name("macro"),"touch","/tmp/oran-ci-arm-zmq-reset")
+                sh("docker","exec",old.name("macro"),"touch","/tmp/oran-ci-arm-zmq-rx-reset","/tmp/oran-ci-arm-zmq-tx-reset")
                 deadline=time.monotonic()+12
                 while time.monotonic()<deadline:
                     diagnostic=sh("docker","logs",old.name("macro"),check=False)
-                    if "ZMQ_RECONNECT_RESET_FAILED" in diagnostic:
+                    if "ZMQ_RECONNECT_RESET_FAILED" in diagnostic or "ZMQ_TX_RESET_FAILED" in diagnostic:
                         raise RuntimeError("Experimental ZMQ socket reset failed")
-                    if "ZMQ_RECONNECT_RESET:" in diagnostic:
+                    if "ZMQ_RECONNECT_RESET:" in diagnostic and "ZMQ_TX_RESET:" in diagnostic:
                         break
                     time.sleep(1)
                 else:
                     raise RuntimeError("No supervised ZMQ socket reset observed")
-                if diagnostic.count("ZMQ_RECONNECT_RESET:")!=1:
+                if diagnostic.count("ZMQ_RECONNECT_RESET:")!=1 or diagnostic.count("ZMQ_TX_RESET:")!=1:
                     raise RuntimeError("Unexpected repeated socket reset")
-                self.record("ZMQ-supervised-socket-reset","PASS",reset_count=1)
-                initial_ue()
+                self.record("ZMQ-supervised-bidirectional-socket-reset","PASS",rx_reset_count=1,tx_reset_count=1)
+                try:
+                    initial_ue()
+                except Exception:
+                    print("DU radio recovery diagnostics:\n"+sh("docker","logs","--tail","250",old.name("macro"),check=False)[-16000:],flush=True)
+                    print("DU network socket table:\n"+sh("docker","exec",old.name("macro"),"cat","/proc/net/tcp",check=False),flush=True)
+                    raise
                 # Do not let the intermediate one-UE receipt survive a failed recovery gate.
                 (self.out/"baseline-phase-receipt.json").unlink()
                 after=analyze_user_plane(self.out/"gtpu.pcap",gtpu_wire.frames,old.IPS)
@@ -198,7 +203,7 @@ def main():
                         raise RuntimeError("Unexpected restart of "+p)
                 self.demand(*peers,"ue")
                 receipt={"scenario":"oran-srsran","status":"SUPERVISED_UE_RESTART_RUNTIME_PASS",
-                    "source_sha":os.getenv("GITHUB_SHA"),"fresh_ue_container":True,"fresh_NAS_PDU":True,"zmq_supervised_socket_reset":True,"zmq_reset_count":1,
+                    "source_sha":os.getenv("GITHUB_SHA"),"fresh_ue_container":True,"fresh_NAS_PDU":True,"zmq_supervised_socket_reset":True,"zmq_rx_reset_count":1,"zmq_tx_reset_count":1,
                     "baseline":baseline,"restored":after,"baseline_icmp":[4,4],"restored_icmp":[4,4],
                     "core_cu_du_mongo_continuity":True,"experiment_seconds":round(time.monotonic()-began,2),
                     "autonomous_recovery":False,"e2_enabled":False,"production_decision":"NO_GO"}
