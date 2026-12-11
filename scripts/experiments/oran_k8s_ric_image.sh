@@ -8,22 +8,44 @@ SRC="$RUNNER_TEMP/flexric"
 CTX="$(mktemp -d "$RUNNER_TEMP/ric-pod-image.XXXXXX")"
 trap 'rm -rf "$CTX"' EXIT
 mkdir -p "$CTX/ric/lib" "$CTX/ric/deps" "$CTX/plugins" "$CTX/conf"
-cp "$SRC/build/examples/ric/nearRT-RIC" "$CTX/ric/"
-cp "$SRC/build/examples/xApp/c/monitor/xapp_kpm_moni" "$CTX/ric/"
-cp -aL "$SRC/build/src/lib/." "$CTX/ric/lib/"
-cp -aL /usr/local/lib/flexric/. "$CTX/plugins/"
-cp /usr/local/etc/flexric/flexric.conf "$CTX/conf/"
-# Collect the actual ELF dependencies of the pinned build on this Ubuntu runner.
-while IFS= read -r -d '' file; do
-  if ! file -b "$file" | grep -q ELF; then continue; fi
-  deps="$(ldd "$file" 2>&1)"
-  if grep -q 'not found' <<< "$deps"; then printf '%s\n' "$deps"; exit 1; fi
+# Stage only known runtime ELF files, never the recursive CMake build tree.
+install -m 0755 "$SRC/build/examples/ric/nearRT-RIC" "$CTX/ric/nearRT-RIC"
+install -m 0755 "$SRC/build/examples/xApp/c/monitor/xapp_kpm_moni" "$CTX/ric/xapp_kpm_moni"
+for plugin in libkpm_sm.so librc_sm.so; do
+  install -m 0755 "/usr/local/lib/flexric/$plugin" "$CTX/plugins/$plugin"
+done
+install -m 0644 /usr/local/etc/flexric/flexric.conf "$CTX/conf/flexric.conf"
+# ldd reports transitive DT_NEEDED libraries for each executable and dlopen plugin.
+# Use a synchronous fixed manifest, not process substitution with a live find producer.
+manifest=("$CTX/ric/nearRT-RIC" "$CTX/ric/xapp_kpm_moni" "$CTX/plugins/libkpm_sm.so" "$CTX/plugins/librc_sm.so")
+for binary in "${manifest[@]}"; do
+  printf 'Inspecting runtime ELF: %s\n' "$(basename "$binary")"
+  readelf -h "$binary" | grep -E 'Type:.*(DYN|EXEC)'
+  readelf -d "$binary" > "$CTX/elf-dynamic.txt"
+  if ! grep -q '(NEEDED)' "$CTX/elf-dynamic.txt"; then
+    printf 'No dynamic dependencies in %s\n' "$binary" >&2
+    exit 1
+  fi
+  if ! deps="$(ldd "$binary" 2>&1)"; then
+    printf 'ldd failed for %s:\n%s\n' "$binary" "$deps" >&2
+    exit 1
+  fi
+  printf '%s\n' "$deps"
+  if grep -q 'not found' <<< "$deps"; then exit 1; fi
+  awk '{for(i=1;i<=NF;i++) if($i ~ /^\//) {print $i;break}}' <<< "$deps" > "$CTX/dependencies.txt"
+  test -s "$CTX/dependencies.txt"
   while IFS= read -r dep; do
     test -f "$dep"
     name="$(basename "$dep")"
-    if test -e "$CTX/ric/deps/$name"; then cmp "$dep" "$CTX/ric/deps/$name"; else cp -L "$dep" "$CTX/ric/deps/$name"; fi
-  done < <(awk '{for(i=1;i<=NF;i++) if($i ~ /^\//) {print $i;break}}' <<< "$deps")
-done < <(find "$CTX/ric" "$CTX/plugins" -type f -print0)
+    if test -e "$CTX/ric/deps/$name"; then
+      cmp "$dep" "$CTX/ric/deps/$name"
+    else
+      cp -L "$dep" "$CTX/ric/deps/$name"
+    fi
+  done < "$CTX/dependencies.txt"
+done
+rm -f "$CTX/elf-dynamic.txt" "$CTX/dependencies.txt"
+printf 'RIC_RUNTIME_ELF_PACKAGING_PASS files=%s\n' "${#manifest[@]}"
 test -x "$CTX/ric/deps/ld-linux-x86-64.so.2"
 cat > "$CTX/ric/run" <<'EOF'
 #!/bin/sh
@@ -42,7 +64,7 @@ RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no
 COPY ric/ /opt/ric/
 COPY plugins/ /usr/local/lib/flexric/
 COPY conf/ /usr/local/etc/flexric/
-RUN /opt/ric/run --list /opt/ric/nearRT-RIC && /opt/ric/run --list /opt/ric/xapp_kpm_moni
+RUN /opt/ric/run --list /opt/ric/nearRT-RIC && /opt/ric/run --list /opt/ric/xapp_kpm_moni && /opt/ric/run --list /usr/local/lib/flexric/libkpm_sm.so && /opt/ric/run --list /usr/local/lib/flexric/librc_sm.so
 EOF
 IMAGE=localhost/oran-ci/flexric:pod-runtime
 docker build --build-arg "BASE=$BASE" -t "$IMAGE" "$CTX"

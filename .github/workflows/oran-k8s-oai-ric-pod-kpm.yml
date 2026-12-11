@@ -34,6 +34,10 @@ jobs:
       - uses: azure/setup-helm@v4
         with:
           version: v3.21.0
+      - name: Preflight RIC packaging and harness syntax
+        run: |
+          bash -n scripts/experiments/oran_k8s_ric_image.sh
+          python3 -m py_compile scripts/experiments/oran_k8s_ric_pod.py scripts/experiments/oran_k8s_oai_ric_pod_kpm.py
       - name: Start disposable Kubernetes
         run: |
           set -euo pipefail
