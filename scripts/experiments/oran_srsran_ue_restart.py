@@ -175,7 +175,7 @@ def main():
                 sh("docker","exec",old.name("macro"),"touch","/tmp/oran-ci-arm-zmq-reset")
                 deadline=time.monotonic()+12
                 while time.monotonic()<deadline:
-                    diagnostic=sh("docker","logs",old.name("macro"),check=False,combined=True)
+                    diagnostic=sh("docker","logs",old.name("macro"),check=False)
                     if "ZMQ_RECONNECT_RESET_FAILED" in diagnostic:
                         raise RuntimeError("Experimental ZMQ socket reset failed")
                     if "ZMQ_RECONNECT_RESET:" in diagnostic:
