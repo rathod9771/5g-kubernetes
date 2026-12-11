@@ -1,0 +1,61 @@
+name: vC-RAN and Fog-RAN OAI live Kubernetes UE qualification
+on:
+  push:
+    branches: [experiment/eight-ran-3gpp-20261211]
+    paths:
+      - .github/workflows/oai-profiles-kind-ue.yml
+      - scripts/experiments/oai_profiles_kind_ue.py
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ue:
+    if: github.ref == 'refs/heads/experiment/eight-ran-3gpp-20261211'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [vcran, fran]
+    env:
+      QUALIFICATION_PROFILE: ${{ matrix.profile }}
+      KUBECONFIG: /tmp/oai-profile-ue-kubeconfig
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 4080110a74bf6ba58804797c5b7216458e2f0a93
+          path: baseline
+          persist-credentials: false
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.21.0
+      - name: Prepare disposable Kubernetes and pinned inputs
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test -d /proc/net/sctp || sudo modprobe sctp
+          test -c /dev/net/tun || sudo modprobe tun
+          test -c /dev/net/tun
+          go install sigs.k8s.io/kind@v0.27.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          "$(go env GOPATH)/bin/kind" create cluster --name oai-profile-ue --kubeconfig "$KUBECONFIG" --wait 120s
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tcpdump
+          python3 -m pip install --disable-pip-version-check PyYAML==6.0.2 pymongo==4.10.1
+          python3 -m py_compile scripts/experiments/oai_profiles_kind_ue.py
+      - name: Run live core, CU, DU and RFsim UE with packet evidence
+        run: python3 -u scripts/experiments/oai_profiles_kind_ue.py
+      - name: Destroy disposable cluster
+        if: always()
+        run: |
+          if command -v kind >/dev/null; then kind delete cluster --name oai-profile-ue --kubeconfig "$KUBECONFIG"; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: oai-profiles-kind-ue-${{ matrix.profile }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/oai-profile-ue-receipt.json
+          if-no-files-found: warn
+          retention-days: 14
