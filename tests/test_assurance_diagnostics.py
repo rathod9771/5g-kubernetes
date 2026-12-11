@@ -52,9 +52,15 @@ class DiagnosticTests(unittest.TestCase):
     def test_rss_watchdog(self):
         d=self.run_failure('import time;x=bytearray(40*1024*1024);time.sleep(3)',max_rss=24*1024*1024);self.assertEqual(d['watchdog'],'rss_watchdog')
     def test_cpu_signal_classification(self):
-        d=self.run_failure('import resource\nresource.setrlimit(resource.RLIMIT_CPU,(1,2))\nwhile True:pass',timeout=5)
-        self.assertEqual(d['terminating_signal'],signal.SIGXCPU)
-        self.assertEqual(d['watchdog'],'cpu_limit_signal')
+        # CPU limits count CPU time, not wall time; a shared runner can be throttled.
+        # Reset any inherited signal disposition and leave a bounded wall-time margin.
+        d=self.run_failure('import resource,signal\nsignal.signal(signal.SIGXCPU,signal.SIG_DFL)\nresource.setrlimit(resource.RLIMIT_CPU,(1,3))\nwhile True:pass',timeout=30)
+        self.assertEqual(d['terminating_signal'],signal.SIGXCPU,d)
+        self.assertEqual(d['watchdog'],'cpu_limit_signal',d)
+    def test_cpu_signal_direct_classification(self):
+        d=self.run_failure('import os,signal;signal.signal(signal.SIGXCPU,signal.SIG_DFL);os.kill(os.getpid(),signal.SIGXCPU)')
+        self.assertEqual(d['terminating_signal'],signal.SIGXCPU,d)
+        self.assertEqual(d['watchdog'],'cpu_limit_signal',d)
     def test_missing_output(self):self.assertEqual(self.run_failure('pass')['stage'],'decode_output')
     def test_malformed_output(self):self.assertEqual(self.run_failure('print("bad-json-secret")')['exception_class'],'JSONDecodeError')
     def test_output_watchdog(self):
