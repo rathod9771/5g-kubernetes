@@ -1,0 +1,99 @@
+name: H-CRAN srsRAN isolated dual ZMQ UE PDU and GTP-U qualification
+on:
+  push:
+    branches: [experiment/eight-ran-3gpp-20261211]
+    paths:
+      - .github/workflows/hcran-srsran-native.yml
+      - scripts/experiments/hcran_srsran_dual_ue.py
+      - scripts/experiments/cloudran_oai_one_ue.py
+      - helm/cran-srsran/**
+      - scripts/experiments/hcransrs_build.sh
+      - scripts/experiments/hcransrs_Dockerfile
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ue:
+    if: github.ref == 'refs/heads/experiment/eight-ran-3gpp-20261211'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 115
+    env:
+      SRS_IMAGE: hcran-srsran:25.04.0-11c9bbabb6
+      UE_IMG: oaisoftwarealliance/oai-nr-ue@sha256:41c40d8483e8e485feffff9c478d992f45eb592943d87b36ef26a44ccdd654a3
+      CORE_IMG: docker.io/gradiant/open5gs@sha256:f8a3aa0115c5cf97a7a757e35a7ee78f5f8dae0d842e0f09c14d4d7597ad6ff3
+      MONGO_IMG: docker.io/library/mongo@sha256:8b6d8f5bbedb25cb73517b65cf99f13aeb75ad5b157a56c479287a840bbad3ac
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: qualification
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: 4080110a74bf6ba58804797c5b7216458e2f0a93
+          path: baseline
+      - uses: actions/checkout@v4
+        with:
+          repository: OPENAIRINTERFACE/openairinterface5g
+          ref: 31eb466a7d598a7f0a8850b0a7405dca16290b9a
+          path: ue-source
+          persist-credentials: false
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.21.0
+      - name: Prepare isolated runner and pinned inputs
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          mkdir -p "$RUNNER_TEMP/hcran-srs-ue-render" "$RUNNER_TEMP/hcran-srs-ue-evidence"
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tcpdump
+          test -d /proc/net/sctp || sudo modprobe sctp
+          test -c /dev/net/tun || sudo modprobe tun
+          test -c /dev/net/tun
+          python3 -m pip install --disable-pip-version-check PyYAML==6.0.2 pymongo==4.10.1
+          python3 -m py_compile qualification/scripts/experiments/hcran_srsran_dual_ue.py
+          for img in "$UE_IMG" "$CORE_IMG" "$MONGO_IMG"; do
+            docker pull "$img"
+            docker image inspect "$img" --format '{{.Id}} {{json .RepoDigests}}' >> "$RUNNER_TEMP/hcran-srs-ue-evidence/image-ids.txt"
+          done
+          printf '%s\n' "source_sha=$GITHUB_SHA" "baseline=4080110a74bf6ba58804797c5b7216458e2f0a93" > "$RUNNER_TEMP/hcran-srs-ue-evidence/source-pins.txt"
+          test "$(git -C ue-source rev-parse HEAD)" = 31eb466a7d598a7f0a8850b0a7405dca16290b9a
+          docker run --rm --network none --entrypoint /bin/sh "$UE_IMG" -ec 'test -x /opt/oai-nr-ue/bin/nr-uesoftmodem; test -s /usr/local/lib/liboai_zmqdevif.so; sha256sum /opt/oai-nr-ue/bin/nr-uesoftmodem /usr/local/lib/liboai_zmqdevif.so' >> "$RUNNER_TEMP/hcran-srs-ue-evidence/image-ids.txt"
+      - name: Source-build pinned srsRAN
+        run: |
+          set -euo pipefail
+          bash qualification/scripts/experiments/hcransrs_build.sh
+          docker image inspect "$SRS_IMAGE" --format '{{.Id}}' >> "$RUNNER_TEMP/hcran-srs-ue-evidence/image-ids.txt"
+          cp "$RUNNER_TEMP/hcransrs-build/binary-proof.txt" "$RUNNER_TEMP/hcran-srs-ue-evidence/binary-proof.txt"
+          cp "$RUNNER_TEMP/hcransrs-build/base-digest.txt" "$RUNNER_TEMP/hcran-srs-ue-evidence/base-digest.txt"
+      - name: Render canonical H-CRAN srsRAN baseline
+        run: |
+          set -euo pipefail
+          helm template hcran-srsran-cu qualification/helm/cran-srsran/cu -f qualification/helm/cran-srsran/cu/values-hcran.yaml --set-string image.reference="$SRS_IMAGE" --set-string image.pullPolicy=Never > "$RUNNER_TEMP/hcran-srs-ue-render/cu.yaml"
+          for role in macro small; do
+            helm template "hcran-srsran-$role" qualification/helm/cran-srsran/du -f "qualification/helm/cran-srsran/du/values-hcran-$role.yaml" --set-string image.reference="$SRS_IMAGE" --set-string image.pullPolicy=Never > "$RUNNER_TEMP/hcran-srs-ue-render/$role.yaml"
+          done
+      - name: Run two synthetic ZMQ NR UEs and verify user-plane evidence
+        run: |
+          set -euo pipefail
+          python3 -u qualification/scripts/experiments/hcran_srsran_dual_ue.py \
+            --baseline "$GITHUB_WORKSPACE/baseline/experiments/oai-ngap-2026w13" \
+            --rendered "$RUNNER_TEMP/hcran-srs-ue-render" --output "$RUNNER_TEMP/hcran-srs-ue-evidence" \
+            --cu-image "$SRS_IMAGE" --du-image "$SRS_IMAGE" --ue-image "$UE_IMG" --core-image "$CORE_IMG" --mongo-image "$MONGO_IMG" \
+            --uecap "$GITHUB_WORKSPACE/ue-source/targets/PROJECTS/GENERIC-NR-5GC/CONF/uecap_ports1.xml"
+      - name: Remove temporary synthetic subscriber configs
+        if: always()
+        run: sudo rm -rf "$RUNNER_TEMP/hcran-srs-ue-evidence/PRIVATE-REMOVE-BEFORE-UPLOAD"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hcran-srsran-ue-sanitized-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/hcran-srs-ue-evidence/receipt.json
+            ${{ runner.temp }}/hcran-srs-ue-evidence/image-ids.txt
+            ${{ runner.temp }}/hcran-srs-ue-evidence/source-pins.txt
+            ${{ runner.temp }}/hcran-srs-ue-evidence/binary-proof.txt
+            ${{ runner.temp }}/hcran-srs-ue-evidence/base-digest.txt
+          if-no-files-found: warn
+          retention-days: 14
