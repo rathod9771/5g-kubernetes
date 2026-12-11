@@ -1,0 +1,89 @@
+name: Fog-RAN OAI isolated UE PDU and GTP-U qualification
+on:
+  push:
+    branches: [experiment/eight-ran-3gpp-20261211]
+    paths:
+      - .github/workflows/fran-oai-native.yml
+      - scripts/experiments/fran_oai_one_ue.py
+      - scripts/experiments/fran_oai_verify_one_ue.py
+      - helm/cran-oai/**
+      - helm/fog-compute/**
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ue:
+    if: github.ref == 'refs/heads/experiment/eight-ran-3gpp-20261211'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CU_IMG: oaisoftwarealliance/oai-gnb:2026.w13
+      DU_IMG: oaisoftwarealliance/oai-gnb:2026.w25
+      UE_IMG: oaisoftwarealliance/oai-nr-ue@sha256:e4e1b50b83c167128996e0b3e2d2dd3ebfe10fb823da1a1314e3978edd87365f
+      CORE_IMG: docker.io/gradiant/open5gs@sha256:f8a3aa0115c5cf97a7a757e35a7ee78f5f8dae0d842e0f09c14d4d7597ad6ff3
+      FOG_IMG: docker.io/library/python@sha256:2f17fc044b579bab302c2e8054d3a686e2cb9a83de48e70534b94cd8ebbe06a9
+      MONGO_IMG: docker.io/library/mongo@sha256:8b6d8f5bbedb25cb73517b65cf99f13aeb75ad5b157a56c479287a840bbad3ac
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: qualification
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: 4080110a74bf6ba58804797c5b7216458e2f0a93
+          path: baseline
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.21.0
+      - name: Prepare isolated runner and pinned inputs
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          mkdir -p "$RUNNER_TEMP/fran-ue-render" "$RUNNER_TEMP/fran-ue-evidence"
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tcpdump
+          test -d /proc/net/sctp || sudo modprobe sctp
+          test -c /dev/net/tun || sudo modprobe tun
+          test -c /dev/net/tun
+          python3 -m pip install --disable-pip-version-check PyYAML==6.0.2 pymongo==4.10.1
+          python3 -m py_compile qualification/scripts/experiments/fran_oai_*py
+          for img in "$CU_IMG" "$DU_IMG" "$UE_IMG" "$CORE_IMG" "$MONGO_IMG" "$FOG_IMG"; do
+            docker pull "$img"
+            docker image inspect "$img" --format '{{.Id}} {{json .RepoDigests}}' >> "$RUNNER_TEMP/fran-ue-evidence/image-ids.txt"
+          done
+          test "$(docker image inspect "$CU_IMG" --format '{{.Id}}')" = sha256:d9857ec16affbad2f6d142365e56c360e96344a297d7f1651f8d815cc95a3ffd
+          test "$(docker image inspect "$DU_IMG" --format '{{.Id}}')" = sha256:baba005b4e05570353bbfa8e765667c8b3d735f002d5e430a82db19dd53124c9
+          test "$(docker image inspect "$UE_IMG" --format '{{.Id}}')" = sha256:9a45b50063dcb1199ec72815476d5b20b20b6810c0a1b5ef0e89c71cf08c6560
+          printf '%s\n' "source_sha=$GITHUB_SHA" "baseline=4080110a74bf6ba58804797c5b7216458e2f0a93" > "$RUNNER_TEMP/fran-ue-evidence/source-pins.txt"
+      - name: Render unmodified canonical Fog-RAN OAI baseline
+        run: |
+          set -euo pipefail
+          for role in cu du; do
+            if [ "$role" = cu ]; then img="$CU_IMG"; else img="$DU_IMG"; fi
+            helm template "fran-oai-$role" "qualification/helm/cran-oai/$role" -f "qualification/helm/cran-oai/$role/values-fran.yaml" --set-string image.reference="$img" --set-string image.pullPolicy=Never > "$RUNNER_TEMP/fran-ue-render/$role.yaml"
+          done
+          helm template fran-oai-fog qualification/helm/fog-compute -f qualification/helm/fog-compute/values-oai.yaml --set-string image.reference="$FOG_IMG" --set-string image.pullPolicy=Never > "$RUNNER_TEMP/fran-ue-render/fog.yaml"
+      - name: Run synthetic RFsim UE and independently verify user-plane evidence
+        run: |
+          set -euo pipefail
+          python3 -u qualification/scripts/experiments/fran_oai_one_ue.py \
+            --baseline "$GITHUB_WORKSPACE/baseline/experiments/oai-ngap-2026w13" \
+            --rendered "$RUNNER_TEMP/fran-ue-render" --output "$RUNNER_TEMP/fran-ue-evidence" \
+            --cu-image "$CU_IMG" --du-image "$DU_IMG" --ue-image "$UE_IMG" --core-image "$CORE_IMG" --mongo-image "$MONGO_IMG" --fog-image "$FOG_IMG" --verify-gtpu
+          python3 qualification/scripts/experiments/fran_oai_verify_one_ue.py \
+            --baseline "$GITHUB_WORKSPACE/baseline/experiments/oai-ngap-2026w13" \
+            --evidence "$RUNNER_TEMP/fran-ue-evidence" --receipt "$RUNNER_TEMP/fran-ue-evidence/receipt.json"
+      - name: Remove temporary synthetic subscriber configs
+        if: always()
+        run: sudo rm -rf "$RUNNER_TEMP/fran-ue-evidence/PRIVATE-REMOVE-BEFORE-UPLOAD"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fran-oai-native-sanitized-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/fran-ue-evidence/receipt.json
+            ${{ runner.temp }}/fran-ue-evidence/image-ids.txt
+            ${{ runner.temp }}/fran-ue-evidence/source-pins.txt
+          if-no-files-found: warn
+          retention-days: 14
