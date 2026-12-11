@@ -1,0 +1,92 @@
+name: O-RAN OAI live Kubernetes UE NAS PDU GTP-U
+on:
+  push:
+    branches: [experiment/oran-conformance-20261210]
+    paths:
+      - .github/workflows/oran-k8s-oai-ue.yml
+      - scripts/experiments/oran_k8s_oai_ue.py
+      - scripts/experiments/oran_k8s_oai_signaling.py
+      - scripts/experiments/oran_oai_one_ue.py
+      - experiments/oran-signaling/**
+      - helm/oran-oai/**
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  lifecycle:
+    if: github.ref == 'refs/heads/experiment/oran-conformance-20261210'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      KUBECONFIG: /tmp/oran-ci-kubeconfig
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 4080110a74bf6ba58804797c5b7216458e2f0a93
+          path: baseline
+          persist-credentials: false
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.21.0
+      - name: Start disposable Kubernetes
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          go install sigs.k8s.io/kind@v0.27.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          "$(go env GOPATH)/bin/kind" create cluster --name oran-ci --kubeconfig "$KUBECONFIG" --wait 120s
+          kubectl --context kind-oran-ci get nodes
+          python3 -m pip install --disable-pip-version-check PyYAML==6.0.2 pymongo==4.10.1
+      - name: Load approved experiment images and packet decoder
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tcpdump tshark
+          test -d /proc/net/sctp || sudo modprobe sctp
+          CORE_PIN=docker.io/gradiant/open5gs@sha256:f8a3aa0115c5cf97a7a757e35a7ee78f5f8dae0d842e0f09c14d4d7597ad6ff3
+          CORE_LOCAL=localhost/oran-ci/open5gs:2.7.2-f8a3aa0115c5
+          docker pull "$CORE_PIN"
+          docker tag "$CORE_PIN" "$CORE_LOCAL"
+          test "$(docker image inspect "$CORE_PIN" --format '{{.Id}}')" = "$(docker image inspect "$CORE_LOCAL" --format '{{.Id}}')"
+          UE_PIN=oaisoftwarealliance/oai-nr-ue@sha256:e4e1b50b83c167128996e0b3e2d2dd3ebfe10fb823da1a1314e3978edd87365f
+          MONGO_PIN=docker.io/library/mongo@sha256:8b6d8f5bbedb25cb73517b65cf99f13aeb75ad5b157a56c479287a840bbad3ac
+          docker pull "$UE_PIN"
+          docker pull "$MONGO_PIN"
+          docker tag "$UE_PIN" localhost/oran-ci/oai-nr-ue:frozen
+          docker tag "$MONGO_PIN" localhost/oran-ci/mongo:6-frozen
+          test "$(docker image inspect "$UE_PIN" --format '{{.Id}}')" = "$(docker image inspect localhost/oran-ci/oai-nr-ue:frozen --format '{{.Id}}')"
+          test "$(docker image inspect "$MONGO_PIN" --format '{{.Id}}')" = "$(docker image inspect localhost/oran-ci/mongo:6-frozen --format '{{.Id}}')"
+          for image in oaisoftwarealliance/oai-gnb:2026.w13 oaisoftwarealliance/oai-gnb:2026.w25 "$CORE_LOCAL" localhost/oran-ci/oai-nr-ue:frozen localhost/oran-ci/mongo:6-frozen; do
+            case "$image" in oaisoftwarealliance/*) docker pull "$image";; esac
+            kind load docker-image "$image" --name oran-ci
+            expected="$(docker image inspect "$image" --format '{{.Id}}')"
+            actual="$(docker exec oran-ci-control-plane crictl inspecti "$image" | python3 -c 'import json,sys; print(json.load(sys.stdin)["status"]["id"])')"
+            test "$expected" = "$actual"
+            printf '%s %s\n' "$image" "$actual" >> "$RUNNER_TEMP/oran-k8s-image-proof.txt"
+          done
+      - name: Prepare TUN in disposable kind node
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test -c /dev/net/tun || sudo modprobe tun
+          docker exec oran-ci-control-plane sh -ec 'mkdir -p /dev/net; test -c /dev/net/tun || mknod /dev/net/tun c 10 200; test -c /dev/net/tun'
+      - name: Qualify actual Kubernetes UE and user-plane
+        run: |
+          python3 -m py_compile scripts/experiments/oran_k8s_oai_ue.py
+          python3 -u scripts/experiments/oran_k8s_oai_ue.py
+      - name: Destroy disposable cluster
+        if: always()
+        run: |
+          if command -v kind >/dev/null; then kind delete cluster --name oran-ci --kubeconfig "$KUBECONFIG"; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: oran-k8s-oai-ue-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/oran-k8s-oai-ue-receipt.json
+            ${{ runner.temp }}/oran-k8s-image-proof.txt
+          if-no-files-found: warn
+          retention-days: 14
