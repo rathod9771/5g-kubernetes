@@ -1,0 +1,101 @@
+name: O-RAN OAI Kubernetes E2 Setup to isolated external RIC
+on:
+  push:
+    branches: [experiment/oran-conformance-20261210]
+    paths:
+      - .github/workflows/oran-k8s-oai-e2.yml
+      - scripts/experiments/oran_k8s_oai_e2.py
+      - experiments/oran-signaling/**
+      - helm/oran-oai/**
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  lifecycle:
+    if: github.ref == 'refs/heads/experiment/oran-conformance-20261210'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      KUBECONFIG: /tmp/oran-ci-kubeconfig
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 8284cb2557de5d9114e7a5706a4a864ef1ab3bfc
+          path: kpm-reference
+          persist-credentials: false
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.21.0
+      - name: Start disposable Kubernetes
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          go install sigs.k8s.io/kind@v0.27.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          "$(go env GOPATH)/bin/kind" create cluster --name oran-ci --kubeconfig "$KUBECONFIG" --wait 120s
+          kubectl --context kind-oran-ci get nodes
+          python3 -m pip install --disable-pip-version-check PyYAML==6.0.2
+      - name: Load approved experiment images and packet decoder
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tcpdump tshark cmake gcc g++ make swig libsctp-dev libpcre2-dev libsqlite3-dev libssl-dev python3-dev pkg-config autoconf automake libtool libtool-bin bison flex
+          test -d /proc/net/sctp || sudo modprobe sctp
+          CORE_PIN=docker.io/gradiant/open5gs@sha256:f8a3aa0115c5cf97a7a757e35a7ee78f5f8dae0d842e0f09c14d4d7597ad6ff3
+          CORE_LOCAL=localhost/oran-ci/open5gs:2.7.2-f8a3aa0115c5
+          docker pull "$CORE_PIN"
+          docker tag "$CORE_PIN" "$CORE_LOCAL"
+          test "$(docker image inspect "$CORE_PIN" --format '{{.Id}}')" = "$(docker image inspect "$CORE_LOCAL" --format '{{.Id}}')"
+          for image in oaisoftwarealliance/oai-gnb:2026.w13 oaisoftwarealliance/oai-gnb:2026.w25 "$CORE_LOCAL"; do
+            if [ "$image" != "$CORE_LOCAL" ]; then docker pull "$image"; fi
+            kind load docker-image "$image" --name oran-ci
+            expected="$(docker image inspect "$image" --format '{{.Id}}')"
+            actual="$(docker exec oran-ci-control-plane crictl inspecti "$image" | python3 -c 'import json,sys; print(json.load(sys.stdin)["status"]["id"])')"
+            test "$expected" = "$actual"
+            printf '%s %s\n' "$image" "$actual" >> "$RUNNER_TEMP/oran-k8s-image-proof.txt"
+          done
+      - name: Prepare evidence directory
+        run: mkdir -p "$RUNNER_TEMP/oran-ue-evidence"
+      - name: Build pinned FlexRIC E2AP V3 KPM V3.00
+        run: |
+          set -euo pipefail
+          SRC="$RUNNER_TEMP/flexric"
+          git init -q "$SRC"
+          git -C "$SRC" remote add origin https://gitlab.eurecom.fr/mosaic5g/flexric.git
+          pin=340c36bc8385dc0b9f5d8b2d51d16ff288acee79
+          git -C "$SRC" fetch --depth 1 origin "$pin"
+          git -C "$SRC" checkout --detach FETCH_HEAD
+          test "$(git -C "$SRC" rev-parse HEAD)" = "$pin"
+          printf '%s\n' "ric_source=$pin" "E2AP_VERSION=E2AP_V3" "KPM_VERSION=KPM_V3_00" >> "$RUNNER_TEMP/oran-ue-evidence/source-pins.txt"
+          git clone https://github.com/mouse07410/asn1c.git "$RUNNER_TEMP/flexric-asn1c"
+          git -C "$RUNNER_TEMP/flexric-asn1c" checkout 844f9caa
+          (cd "$RUNNER_TEMP/flexric-asn1c"; autoreconf -iv; ./configure --prefix=/opt/asn1c-flexric; make -j2; sudo make install)
+          python3 kpm-reference/experiments/oai-ngap-2026w13/stage4/flexric_asn_compat.py "$SRC/src/xApp/db/sqlite3/sqlite3_wrapper.c"
+          python3 kpm-reference/experiments/oai-ngap-2026w13/stage4s/patch_kpm_xapp_slice.py --source "$SRC/examples/xApp/c/monitor/xapp_kpm_moni.c" --out "$RUNNER_TEMP/oran-ue-evidence/kpm-slice.txt"
+          git -C "$SRC" diff --check
+          cmake -S "$SRC" -B "$SRC/build" -DE2AP_VERSION=E2AP_V3 -DKPM_VERSION=KPM_V3_00 -DASN1C_EXEC_PATH=/opt/asn1c-flexric/bin/asn1c
+          cmake --build "$SRC/build" --target nearRT-RIC kpm_sm rc_sm xapp_kpm_moni --parallel 2
+          sudo install -d /usr/local/lib/flexric /usr/local/etc/flexric
+          find "$SRC/build" -type f \( -name libkpm_sm.so -o -name librc_sm.so \) -exec sudo install -m 0755 {} /usr/local/lib/flexric/ \;
+          sudo install -m 0644 "$SRC/flexric.conf" /usr/local/etc/flexric/flexric.conf
+          sudo ldconfig
+          echo "LD_LIBRARY_PATH=$SRC/build/src/lib:/usr/local/lib:/usr/local/lib/flexric" >> "$GITHUB_ENV"
+          sha256sum "$SRC/build/examples/ric/nearRT-RIC" "$SRC/build/examples/xApp/c/monitor/xapp_kpm_moni" >> "$RUNNER_TEMP/oran-ue-evidence/source-pins.txt"
+      - name: Start actual Helm RAN workloads and decode signaling
+        run: python3 -u scripts/experiments/oran_k8s_oai_e2.py
+      - name: Destroy disposable cluster
+        if: always()
+        run: |
+          if command -v kind >/dev/null; then kind delete cluster --name oran-ci --kubeconfig "$KUBECONFIG"; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: oran-k8s-oai-e2-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/oran-k8s-oai-e2-receipt.json
+            ${{ runner.temp }}/oran-k8s-image-proof.txt
+          if-no-files-found: warn
+          retention-days: 14
