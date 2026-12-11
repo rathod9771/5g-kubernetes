@@ -16,7 +16,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
-      KUBECONFIG: ${{ runner.temp }}/oran-ci-kubeconfig
+      KUBECONFIG: /tmp/oran-ci-kubeconfig
     steps:
       - uses: actions/checkout@v4
         with:
