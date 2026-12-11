@@ -102,6 +102,22 @@ def main():
                     # Retain heterogeneous 20/10 MHz bandwidths and distinct identities.
                     cell["csi"] = {"csi_rs_enabled": False}
                     cell["pucch"] = {"pucch_set1_format": 2, "f2_or_f3_or_f4_nof_cell_res_csi": 0}
+                    if peer == "small":
+                        # Run 48731119661: 24-PRB BWP rejected default PUCCH
+                        # reservations. Pinned 11c9bba validator computes
+                        # F1 = ceil((HARQ per set * sets + SR)/2), F2 =
+                        # ceil(HARQ per set * sets/7) with default two cyclic
+                        # shifts, 14 symbols, F2 one RB, no CSI/SRS/hopping.
+                        # Defaults: 12+3=15 PRBs; candidate: 6+2=8 < 12.
+                        # Keep eight HARQ resources per UE; one set suffices
+                        # for the one-UE-per-cell qualification scope.
+                        cell["pucch"].update(nof_ue_res_harq_per_set=8,
+                                             nof_cell_harq_pucch_res_sets=1,
+                                             f0_or_f1_nof_cell_res_sr=4)
+                        self.record("HCRAN-SMALL-PUCCH-CANDIDATE", "PASS",
+                                    bwp_prbs=24, estimated_pucch_prbs=8,
+                                    implementation_guard="strictly below 50%",
+                                    scope="configuration estimate; DU runtime validator authoritative")
                     cfg["ru_sdr"].update(tx_gain=-12, rx_gain=0, srate=sample_rate)
                 conf = self.priv/(peer+".yaml")
                 conf.write_text(yaml.safe_dump(cfg, sort_keys=False))
@@ -217,6 +233,7 @@ def main():
                     "two_ngu_teids_each_direction":True,"ric":"NOT_USED",
                     "srsran_image_scope":"pinned source equivalent CI build",
                     "radio_scope":"test-only CSI/PUCCH, gain and sample-rate adaptation; no production chart changes",
+                    "small_pucch":{"harq_per_ue_set":8,"cell_harq_sets":1,"cell_sr_resources":4,"estimated_prbs":8,"bwp_prbs":24},
                     "mobility":"NOT_RUN","kubernetes_runtime":"NOT_RUN","production_decision":"NO_GO"}
             (self.out/"receipt.json").write_text(json.dumps(result,indent=2)+"\n")
             print(json.dumps(result),flush=True)
