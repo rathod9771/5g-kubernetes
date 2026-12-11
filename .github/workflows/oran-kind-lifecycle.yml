@@ -1,0 +1,48 @@
+name: O-RAN Kubernetes API and zero-replica Helm lifecycle
+on:
+  push:
+    branches: [experiment/oran-conformance-20261210]
+    paths:
+      - .github/workflows/oran-kind-lifecycle.yml
+      - scripts/experiments/oran_kind_*.py
+      - helm/oran-oai/**
+      - helm/srsran-oran/**
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  lifecycle:
+    if: github.ref == 'refs/heads/experiment/oran-conformance-20261210'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      KUBECONFIG: ${{ runner.temp }}/oran-ci-kubeconfig
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.21.0
+      - name: Start disposable Kubernetes
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          go install sigs.k8s.io/kind@v0.27.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          "$(go env GOPATH)/bin/kind" create cluster --name oran-ci --kubeconfig "$KUBECONFIG" --wait 120s
+          kubectl --context kind-oran-ci get nodes
+          python3 -m pip install --disable-pip-version-check PyYAML==6.0.2
+      - name: Exercise actual Helm release lifecycle without running RAN pods
+        run: python3 -u scripts/experiments/oran_kind_lifecycle.py
+      - name: Destroy disposable cluster
+        if: always()
+        run: |
+          if command -v kind >/dev/null; then kind delete cluster --name oran-ci --kubeconfig "$KUBECONFIG"; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: oran-kind-lifecycle-${{ github.run_id }}
+          path: ${{ runner.temp }}/oran-kind-receipt.json
+          if-no-files-found: warn
+          retention-days: 14
