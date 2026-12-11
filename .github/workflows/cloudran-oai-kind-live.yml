@@ -1,0 +1,54 @@
+name: Cloud-RAN OAI live Kubernetes NGAP and F1AP pilot
+on:
+  push:
+    branches: [experiment/eight-ran-3gpp-20261211]
+    paths:
+      - .github/workflows/cloudran-oai-kind-live.yml
+      - scripts/experiments/cloudran_oai_kind_live.py
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  control-plane:
+    if: github.ref == 'refs/heads/experiment/eight-ran-3gpp-20261211'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      KUBECONFIG: /tmp/cloudran-live-kubeconfig
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 4080110a74bf6ba58804797c5b7216458e2f0a93
+          path: baseline
+          persist-credentials: false
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.21.0
+      - name: Prepare disposable Kubernetes and pinned inputs
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test -d /proc/net/sctp || sudo modprobe sctp
+          test -c /dev/net/tun || sudo modprobe tun
+          test -c /dev/net/tun
+          go install sigs.k8s.io/kind@v0.27.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          "$(go env GOPATH)/bin/kind" create cluster --name cloudran-live --kubeconfig "$KUBECONFIG" --wait 120s
+          python3 -m pip install --disable-pip-version-check PyYAML==6.0.2
+          python3 -m py_compile scripts/experiments/cloudran_oai_kind_live.py
+      - name: Run live core and canonical CU DU Helm charts
+        run: python3 -u scripts/experiments/cloudran_oai_kind_live.py
+      - name: Destroy disposable cluster
+        if: always()
+        run: |
+          if command -v kind >/dev/null; then kind delete cluster --name cloudran-live --kubeconfig "$KUBECONFIG"; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cloudran-oai-kind-live-${{ github.run_id }}
+          path: ${{ runner.temp }}/cloudran-live-receipt.json
+          if-no-files-found: warn
+          retention-days: 14
