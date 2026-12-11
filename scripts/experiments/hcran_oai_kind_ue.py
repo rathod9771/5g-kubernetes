@@ -64,12 +64,56 @@ def wait_log(release, pattern, timeout=120):
         time.sleep(2)
     raise RuntimeError("Missing protocol milestone "+release+" "+pattern+" "+log[-2500:])
 
+def ue_diagnostics(peer):
+    state=json.loads(kub("get","pod",peer,"-o","json"))
+    statuses=state.get("status",{}).get("containerStatuses",[])
+    safe=[]
+    for entry in statuses:
+        term=entry.get("state",{}).get("terminated",{})
+        safe.append({"name":entry["name"],"restart_count":entry["restartCount"],
+                     "reason":term.get("reason"),"exit_code":term.get("exitCode"),
+                     "signal":term.get("signal")})
+    print("UE_TERMINATION_STATE",peer,json.dumps(safe),flush=True)
+    # Do not emit raw subscriber-bearing logs. Report protocol/error indicators
+    # as counts, including the specific class of failed procedure.
+    patterns={
+        "ssb_sync":r"initial sync successful|sync success|synchronization successful",
+        "sib1":r"SIB1 decoded",
+        "random_access":r"random access.*success|RA procedure succeeded|contention resolution.*success",
+        "rrc_setup":r"Received NR_RRCSetup|RRC_CONNECTED",
+        "registration_request":r"Registration Request",
+        "authentication_failure":r"authentication failure|MAC failure",
+        "registration_reject":r"Registration Reject",
+        "rrc_release":r"RRCRelease|RRC Release",
+        "rf_timeout":r"rfsim.*(?:timeout|disconnect|error)|connection refused|connection reset|broken pipe",
+        "assertion":r"assertion.*failed|AssertFatal|_Assert_Exit_",
+        "pbch_error":r"Error decoding PBCH",
+        "sib1_error":r"Got NACK \(SIB1\)",
+        "out_of_sync":r"out.of.sync|radio link failure",
+        "nas_timer":r"T3510|T3511|T3502",
+        "memory_error":r"out of memory|cannot allocate memory|bad_alloc",
+        "fatal":r"fatal|segmentation fault|exiting execution",
+    }
+    try:
+        log=kub("logs",peer,"--tail=3000",timeout=20)
+        counts={k:len(re.findall(v,log,re.I)) for k,v in patterns.items()}
+        print("UE_PROTOCOL_DIAGNOSTICS",peer,json.dumps(counts,sort_keys=True),flush=True)
+        # Only emit assertion expression and source location, not arbitrary
+        # log lines or authentication material.
+        for match in re.finditer(r"Assertion \(([^\r\n]{1,150})\) failed!",log):
+            expr=match.group(1)
+            if re.fullmatch(r"[A-Za-z0-9_ .!<>=&|+*/%()\[\]-]+",expr) and not re.search(r"[0-9a-f]{16,}|imsi|key|opc|rand|autn",expr,re.I):
+                print("UE_ASSERTION",peer,expr,flush=True)
+    except RuntimeError:
+        print("UE_DIAGNOSTICS_LOG_UNAVAILABLE",peer,flush=True)
+
 def wait_ue(peer, pattern, timeout=180):
     end=time.monotonic()+timeout
     while time.monotonic()<end:
         state=json.loads(kub("get","pod",peer,"-o","json"))
         if state["status"]["phase"] in ("Failed","Succeeded"):
-            raise RuntimeError("UE terminated before expected protocol milestone")
+            ue_diagnostics(peer)
+            raise RuntimeError("UE terminated before expected protocol milestone: "+peer)
         try:
             log=kub("logs",peer,timeout=20)
             if pattern.search(log):
@@ -78,7 +122,8 @@ def wait_ue(peer, pattern, timeout=180):
         except RuntimeError:
             pass
         time.sleep(2)
-    raise RuntimeError("Missing UE protocol milestone "+pattern.pattern)
+    ue_diagnostics(peer)
+    raise RuntimeError("Missing UE protocol milestone "+peer+" "+pattern.pattern)
 
 def capture_and_ping(peers, frames):
     """Observe real G-PDUs in the disposable kind node network namespace."""
@@ -163,14 +208,19 @@ def main():
     second["imsi"]=sim2["imsi"]
     second["security"]["k"]=sim2["key"]
     second["security"]["opc"]=sim2["opc"]
-    mongo_script="const t=db.getSiblingDB('open5gs').subscribers; t.insertMany("+json.dumps([record,second])+"); if(t.countDocuments({})!==2) quit(1); print('SYNTHETIC_SUBSCRIBER_READY');"
-    # Transfer only to the disposable Mongo pod via stdin; never log subscriber data.
-    result=kub("exec","-i","mongo","--","/bin/sh","-ec",
-               "umask 077; trap 'rm -f /tmp/qualification-subscriber.js' EXIT; cat >/tmp/qualification-subscriber.js; mongosh --quiet --file /tmp/qualification-subscriber.js",
-               input=mongo_script)
-    if "SYNTHETIC_SUBSCRIBER_READY" not in result:
-        raise RuntimeError("Synthetic subscriber initialization failed")
-    print("SYNTHETIC_SUBSCRIBER=PASS",flush=True)
+    def insert_subscriber(doc, expected_total):
+        # Verify the exact identity and count, but never expose the record.
+        mongo_script="const t=db.getSiblingDB('open5gs').subscribers; const d="+json.dumps(doc)+"; t.insertOne(d); if(t.countDocuments({imsi:d.imsi,'security.k':d.security.k,'security.opc':d.security.opc})!==1 || t.countDocuments({})!=="+str(expected_total)+") quit(1); print('SYNTHETIC_SUBSCRIBER_READY');"
+        try:
+            result=kub("exec","-i","mongo","--","/bin/sh","-ec",
+                       "umask 077; trap 'rm -f /tmp/qualification-subscriber.js' EXIT; cat >/tmp/qualification-subscriber.js; mongosh --quiet --file /tmp/qualification-subscriber.js",
+                       input=mongo_script)
+        except RuntimeError:
+            raise RuntimeError("Synthetic subscriber initialization failed") from None
+        if "SYNTHETIC_SUBSCRIBER_READY" not in result:
+            raise RuntimeError("Synthetic subscriber readback failed")
+        print("SYNTHETIC_SUBSCRIBER=PASS",expected_total,flush=True)
+    insert_subscriber(record,1)
     with tempfile.TemporaryDirectory(prefix="cloudran-kind-core-") as d:
         folder=Path(d)
         cid=sh("docker","create","--entrypoint","/bin/true",tags["core"]).strip()
@@ -295,6 +345,8 @@ ip link set ogstun up
     peers={(cu_ip,core_ip,2152):"ngu_ul",(core_ip,cu_ip,2152):"ngu_dl"}
     ue_ips={}
     for peer,release,sim,role in (("ue",DU,fixture.SIM,"macro"),("ue-small",SMALL,sim2,"small")):
+        if role=="small":
+            insert_subscriber(second,2)
         ueconf='uicc0 = { imsi = "'+sim["imsi"]+'"; key = "'+sim["key"]+'"; opc = "'+sim["opc"]+'"; pdu_sessions = ({ dnn = "internet"; nssai_sst = 1; nssai_sd = 0x010203; }); };\n'
         secret=peer+"-synthetic-config"
         apply({"apiVersion":"v1","kind":"Secret","metadata":{"name":secret},"type":"Opaque","stringData":{"ue.conf":ueconf}})
@@ -303,7 +355,7 @@ ip link set ogstun up
                                "--rfsim","-r","106","--numerology","1","--band","78","-C","3450720000","--ssb","516",
                                "--rfsimulator.serveraddr",du_ip],
                securityContext={"privileged":True,"runAsUser":0},
-               resources={"requests":{"cpu":"500m","memory":"512Mi"},"limits":{"cpu":"2","memory":"3Gi"}},
+               resources={"requests":{"cpu":"500m","memory":"512Mi"},"limits":{"cpu":"1500m" if role=="small" else "2","memory":"3Gi"}},
                volumeMounts=[{"name":"ue-config","mountPath":"/run/ue","readOnly":True}])
         ue["spec"]["volumes"]=[{"name":"ue-config","secret":{"secretName":secret,"defaultMode":256}}]
         apply(ue)
@@ -314,6 +366,11 @@ ip link set ogstun up
         if len(found)!=1:
             raise RuntimeError("UE PDU IPv4 missing: "+peer)
         ue_ips[peer]=found[0]
+        if role=="macro":
+            ping=kub("exec",peer,"--","ping","-I","oaitun_ue1","-c","4","-W","2","10.45.0.1",timeout=20)
+            if not re.search(r"4 packets transmitted,\s*4 (?:packets )?received",ping) or "0% packet loss" not in ping:
+                raise RuntimeError("Macro-only positive control failed")
+            print("HCRAN_MACRO_ONLY_ICMP=PASS (4/4)",flush=True)
         peers[(du_ip,cu_ip,38472)]=role+"_f1u_ul"
         peers[(cu_ip,du_ip,38472)]=role+"_f1u_dl"
     if len(set(ue_ips.values()))!=2:
@@ -331,7 +388,7 @@ ip link set ogstun up
               "image_ids":ids,"core_nf_processes":11,"ngap_setup":True,"f1ap_setup":True,
               "sctp_peer_tables_sha256":hashlib.sha256((cu_assoc+du_assoc+small_assoc).encode()).hexdigest(),
               "ran_pods_running":3,"container_restarts":0,"ue_registration":True,"pdu_session":True,"ue_ipv4":ue_ips,"each_ue_icmp":"6/6","data_plane":wire,
-              "two_ngu_teids_each_direction":True,"resource_cgroup_evidence":resources,"ric":"NOT_USED","mobility":"NOT_RUN",
+              "two_ngu_teids_each_direction":True,"macro_only_positive_control":"4/4","small_ue_cpu_limit":"1500m","resource_cgroup_evidence":resources,"ric":"NOT_USED","mobility":"NOT_RUN",
               "experimental_transport_overlay":True,"osm":"NOT_RUN","production_decision":"NO_GO"}
     for peer in ("ue-small","ue"):
         kub("delete","pod",peer,"--wait=true","--timeout=120s")
