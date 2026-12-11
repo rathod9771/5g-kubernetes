@@ -34,6 +34,7 @@ NON_PACKAGE_FILES = frozenset((
     'README.md', 'INSTALLATION.md', '.gitignore', 'install.sh', 'uninstall.sh', 'deploy.sh', 'orchestrator.sh',
     'status.sh', 'bench-all-ran.sh', 'config/global.env.example', 'config/assurance-event.schema.json',
     'config/assurance-policies.json', 'osm-packages/README.md',
+    'config/hp-oai-cache-candidate.json',  # experimental test fixture only; not a package input
     'scripts/lifecycle.py', 'scripts/lifecycle_osm.py', 'scripts/lifecycle_health.py',
     'scripts/release_impact.py', 'scripts/release_images.py', 'scripts/release_manifest.py',
     'scripts/build_release.py', 'scripts/release_verify.py', 'scripts/release_attestation.py',
