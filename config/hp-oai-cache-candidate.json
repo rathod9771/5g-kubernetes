@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "scope": "HP observed cache; experimental only; not global registry provenance or runtime approval",
+  "components": {
+    "oai-cu": {
+      "repository": "oaisoftwarealliance/oai-gnb",
+      "tag": "2026.w13",
+      "digest": "sha256:81feb39602a44ca675d33c310f60acf569c31e716c7346f35e0e6bc2f91d8b10",
+      "platform": "linux/amd64"
+    },
+    "oai-du": {
+      "repository": "oaisoftwarealliance/oai-gnb",
+      "tag": "2026.w25",
+      "digest": "sha256:fe607dd16b46cfc6a2dd58272625e6fc05d5c7f7a75719b5481f634c2d45ac14",
+      "platform": "linux/amd64"
+    }
+  },
+  "admission": "Require exact CRI digest reference and complete local content before isolated runtime; no fallback to a different tag, no image pull during HP validation."
+}
