@@ -1,0 +1,54 @@
+name: Eight RAN Kubernetes API and zero-replica Helm lifecycle
+on:
+  push:
+    branches: [experiment/eight-ran-3gpp-20261211]
+    paths:
+      - .github/workflows/eight-ran-kind-lifecycle.yml
+      - scripts/experiments/eight_ran_kind_*.py
+      - helm/cran-oai/**
+      - helm/cran-srsran/**
+      - helm/fog-compute/**
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  lifecycle:
+    if: github.ref == 'refs/heads/experiment/eight-ran-3gpp-20261211'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [cloudran-oai, vcran-oai, fran-oai, hcran-oai, cloudran-srsran, vcran-srsran, fran-srsran, hcran-srsran]
+    env:
+      QUALIFICATION_PROFILE: ${{ matrix.profile }}
+      KUBECONFIG: /tmp/eight-ran-ci-kubeconfig
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.21.0
+      - name: Start disposable Kubernetes
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          go install sigs.k8s.io/kind@v0.27.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          "$(go env GOPATH)/bin/kind" create cluster --name eight-ran-ci --kubeconfig "$KUBECONFIG" --wait 120s
+          kubectl --context kind-eight-ran-ci get nodes
+          python3 -m pip install --disable-pip-version-check PyYAML==6.0.2
+      - name: Exercise actual Helm release lifecycle without running RAN pods
+        run: python3 -u scripts/experiments/eight_ran_kind_lifecycle.py
+      - name: Destroy disposable cluster
+        if: always()
+        run: |
+          if command -v kind >/dev/null; then kind delete cluster --name eight-ran-ci --kubeconfig "$KUBECONFIG"; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: eight-ran-kind-${{ matrix.profile }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/eight-ran-kind-receipt.json
+          if-no-files-found: warn
+          retention-days: 14
