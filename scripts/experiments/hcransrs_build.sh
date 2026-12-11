@@ -36,7 +36,7 @@ fi
 if [ "${SRS_ZMQ_RECONNECT_FIX:-0}" = 1 ]; then
   python3 "$ROOT/scripts/experiments/srsran_zmq_reconnect_fix.py" "$SOURCE"
   git -C "$SOURCE" diff --check
-  git -C "$SOURCE" diff -- lib/radio/zmq/radio_zmq_rx_channel.cpp > "$OUT/zmq-reconnect.patch"
+  git -C "$SOURCE" diff -- lib/radio/zmq/radio_zmq_rx_channel.cpp lib/radio/zmq/radio_zmq_rx_channel.h > "$OUT/zmq-reconnect.patch"
   test -s "$OUT/zmq-reconnect.patch"
   sha256sum "$OUT/zmq-reconnect.patch" > "$OUT/zmq-reconnect-patch.sha256"
 fi

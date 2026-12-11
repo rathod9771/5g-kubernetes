@@ -17,7 +17,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 115
     env:
-      SRS_IMAGE: oran-srsran:25.04.0-11c9bbabb6-zmq-reconnect
+      SRS_IMAGE: oran-srsran:25.04.0-11c9bbabb6-zmq-supervised-reset
       SRS_ZMQ_RECONNECT_FIX: "1"
       UE_IMG: oaisoftwarealliance/oai-nr-ue:2026.w25
       CORE_IMG: docker.io/gradiant/open5gs@sha256:f8a3aa0115c5cf97a7a757e35a7ee78f5f8dae0d842e0f09c14d4d7597ad6ff3

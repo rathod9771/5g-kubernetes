@@ -171,13 +171,21 @@ def main():
                 # The old UE container is gone; a fresh ZMQ peer must reconnect to
                 # the unchanged DU process and establish a fresh NAS/PDU context.
                 self.demand(*peers)
-                # Force a bounded disconnect long enough for the retry path to execute.
-                prior_retries=sh("docker","logs",old.name("macro"),check=False).count("ZMQ_RECONNECT_RETRY")
-                time.sleep(3)
-                after_retries=sh("docker","logs",old.name("macro"),check=False).count("ZMQ_RECONNECT_RETRY")
-                if after_retries<=prior_retries:
-                    raise RuntimeError("No ZMQ correlated retry observed during UE disconnect")
-                self.record("ZMQ-correlated-request-retry","PASS",new_retries=after_retries-prior_retries)
+                # Arm exactly one reset after the old UE is gone; no startup retry.
+                sh("docker","exec",old.name("macro"),"touch","/tmp/oran-ci-arm-zmq-reset")
+                deadline=time.monotonic()+12
+                while time.monotonic()<deadline:
+                    diagnostic=sh("docker","logs",old.name("macro"),check=False,combined=True)
+                    if "ZMQ_RECONNECT_RESET_FAILED" in diagnostic:
+                        raise RuntimeError("Experimental ZMQ socket reset failed")
+                    if "ZMQ_RECONNECT_RESET:" in diagnostic:
+                        break
+                    time.sleep(1)
+                else:
+                    raise RuntimeError("No supervised ZMQ socket reset observed")
+                if diagnostic.count("ZMQ_RECONNECT_RESET:")!=1:
+                    raise RuntimeError("Unexpected repeated socket reset")
+                self.record("ZMQ-supervised-socket-reset","PASS",reset_count=1)
                 initial_ue()
                 # Do not let the intermediate one-UE receipt survive a failed recovery gate.
                 (self.out/"baseline-phase-receipt.json").unlink()
@@ -190,7 +198,7 @@ def main():
                         raise RuntimeError("Unexpected restart of "+p)
                 self.demand(*peers,"ue")
                 receipt={"scenario":"oran-srsran","status":"SUPERVISED_UE_RESTART_RUNTIME_PASS",
-                    "source_sha":os.getenv("GITHUB_SHA"),"fresh_ue_container":True,"fresh_NAS_PDU":True,"zmq_retry_observed":True,"zmq_retries_during_disconnect":after_retries-prior_retries,
+                    "source_sha":os.getenv("GITHUB_SHA"),"fresh_ue_container":True,"fresh_NAS_PDU":True,"zmq_supervised_socket_reset":True,"zmq_reset_count":1,
                     "baseline":baseline,"restored":after,"baseline_icmp":[4,4],"restored_icmp":[4,4],
                     "core_cu_du_mongo_continuity":True,"experiment_seconds":round(time.monotonic()-began,2),
                     "autonomous_recovery":False,"e2_enabled":False,"production_decision":"NO_GO"}
