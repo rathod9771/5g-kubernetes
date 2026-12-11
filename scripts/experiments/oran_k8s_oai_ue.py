@@ -164,12 +164,19 @@ exit 1
             observed=frames(f"gtp.message==255 && gtp.teid!=0 && ip.src=={src} && ip.dst=={dst} && udp.dstport=={port}")
             if not observed: raise RuntimeError("Missing G-PDU direction "+name)
             counts[name]=len(observed)
+        amf_service=json.loads(k.kub("get","svc","amf-ngap-stable","-o","json"))["spec"]["clusterIP"]
+        cu_service=json.loads(k.kub("get","svc","oran-oai-cu","-o","json"))["spec"]["clusterIP"]
         setup={}
-        for proto,req,rsp,src,dst in (("ngap","NGSetupRequest","NGSetupResponse",cu,core),("f1ap","F1SetupRequest","F1SetupResponse",du,cu)):
-            request=frames(f"{proto}.{req}_element && ip.src=={src} && ip.dst=={dst}")
-            response=frames(f"{proto}.{rsp}_element && ip.src=={dst} && ip.dst=={src}")
-            if not request or not response or min(request)>=min(response): raise RuntimeError("Missing ordered "+proto+" setup")
-            setup[proto]={"request":request,"response":response}
+        for proto,req,rsp,src,dst,svc in (
+                ("ngap","NGSetupRequest","NGSetupResponse",cu,core,amf_service),
+                ("f1ap","F1SetupRequest","F1SetupResponse",du,cu,cu_service)):
+            request=frames(f"{proto}.{req}_element && ip.src=={src} && (ip.dst=={dst} || ip.dst=={svc})")
+            response=frames(f"{proto}.{rsp}_element && (ip.src=={dst} || ip.src=={svc}) && ip.dst=={src}")
+            failure=frames(f"{proto}.{('NG' if proto=='ngap' else 'F1')}SetupFailure_element && (ip.src=={dst} || ip.src=={svc}) && ip.dst=={src}")
+            setup[proto]={"request":request,"response":response,"failure":failure}
+        print("WIRE_OBSERVATION="+json.dumps(setup),flush=True)
+        if any(not p["request"] or not p["response"] or p["failure"] or min(p["request"])>=min(p["response"]) for p in setup.values()):
+            raise RuntimeError("Missing ordered successful NGAP/F1AP setup")
         images={l:k.pod_for(l)["status"]["containerStatuses"][0]["imageID"] for l in labels}
         for role in ("du","cu"): k.helm("uninstall","oran-oai-"+role,"--wait","--timeout","120s")
         k.kub("delete","namespace",ns,"--wait=true","--timeout=120s")
