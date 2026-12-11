@@ -73,7 +73,7 @@ def main():
         def ran(self):
             peers = (("cu", "cu", a.cu_image),
                      ("macro", "du", a.du_image), ("small", "du", a.du_image))
-            radio = {"macro": (100, 101, 1, 20, 23.04), "small": (101, 102, 2, 10, 11.52)}
+            radio = {"macro": (100, 101, 1, 20, 23.04), "small": (101, 102, 2, 10, 15.36)}
             for peer, role, image in peers:
                 doc = Path(a.rendered)/(peer+".yaml")
                 name = "hcran-srsran-"+peer
@@ -98,7 +98,10 @@ def main():
                         cell["band"], cell["common_scs"], cell["channel_bandwidth_MHz"],
                         cell["dl_arfcn"]) != (du_id, pci, sector, 78, 30, bw, 632628):
                         raise RuntimeError("Canonical H-CRAN cell identity drift: "+peer)
-                    # Test-only radio overlay: match OAI 3/4 sampling and UE capabilities.
+                    # Test-only radio overlay: match OAI UE sampling and capabilities.
+                    # Run 48734143440: B4 PRACH rejects 11.52 Msps. The pinned
+                    # OAI nr_common.c mu=1, 24-RB case supports 15.36 Msps
+                    # with threequarter_fs disabled. Macro retains 23.04 Msps.
                     # Retain heterogeneous 20/10 MHz bandwidths and distinct identities.
                     cell["csi"] = {"csi_rs_enabled": False}
                     cell["pucch"] = {"pucch_set1_format": 2, "f2_or_f3_or_f4_nof_cell_res_csi": 0}
@@ -148,17 +151,25 @@ def main():
             self.record("HCRAN-DUAL-F1-ASSOCIATION","PASS",du_ids=[100,101])
 
         def launch_ue(self, peer, du, sim, rb):
+            if (du, rb) not in (("macro", 51), ("small", 24)):
+                raise RuntimeError("Unexpected cell-specific UE bandwidth")
+            threequarter_fs = 1 if du == "macro" else 0
+            expected_rate = 23.04 if du == "macro" else 15.36
+            du_config = yaml.safe_load((self.priv/(du+".yaml")).read_text())
+            if du_config["ru_sdr"]["srate"] != expected_rate:
+                raise RuntimeError("DU and UE sample rates must match")
             conf = self.priv/(peer+".conf")
             conf.write_text('uicc0 = { imsi = "'+sim["imsi"]+'"; key = "'+sim["key"]+'"; opc = "'+sim["opc"]+'"; pdu_sessions = ({ dnn = "internet"; nssai_sst = 1; nssai_sd = 0x010203; }); };\n'
                             'device = { name = "oai_zmqdevif"; };\n'
                             'zmq = ({ tx_channels = ("tcp://127.0.0.1:2001"); rx_channels = ("tcp://127.0.0.1:2000"); });\n'
-                            'r = '+str(rb)+'; numerology = 1; band = 78; C = 3489420000L; ue-scan-carrier = 1; E = 1; uecap_file = "/tmp/uecap.xml";\n')
+                            'r = '+str(rb)+'; numerology = 1; band = 78; C = 3489420000L; ue-scan-carrier = 1; E = '+str(threequarter_fs)+'; uecap_file = "/tmp/uecap.xml";\n')
             conf.chmod(0o600)
             sh("docker", "run", "-d", "--name", old.name(peer), "--network", "container:"+old.name(du),
                "--cap-add", "NET_ADMIN", "--device", "/dev/net/tun", "--memory", "3g",
                "-v", str(conf)+":/tmp/ue.conf:ro", "-v", str(Path(a.uecap).resolve())+":/tmp/uecap.xml:ro",
                "--entrypoint", "/opt/oai-nr-ue/bin/nr-uesoftmodem", a.ue_image, "-O", "/tmp/ue.conf")
-            self.record("HCRAN-"+peer+"-started", "PASS", prbs=rb)
+            self.record("HCRAN-"+peer+"-started", "PASS", prbs=rb,
+                        threequarter_fs=threequarter_fs, sample_rate_msps=expected_rate)
             others=("core","cu","macro","small",peer)
             if peer=="ue-small":
                 others+=("ue",)
@@ -227,8 +238,8 @@ def main():
                 raise RuntimeError("Lost CU SCTP peer")
             result={"scenario":"hcran-srsran","status":"DUAL_UE_NATIVE_PROTOCOL_PASS",
                     "source_sha":os.getenv("GITHUB_SHA"),
-                    "radio":{"macro":{"du_id":100,"pci":101,"bandwidth_MHz":20,"prbs":51,"sample_rate_MHz":23.04},
-                             "small":{"du_id":101,"pci":102,"bandwidth_MHz":10,"prbs":24,"sample_rate_MHz":11.52}},
+                    "radio":{"macro":{"du_id":100,"pci":101,"bandwidth_MHz":20,"prbs":51,"sample_rate_MHz":23.04,"threequarter_fs":1},
+                             "small":{"du_id":101,"pci":102,"bandwidth_MHz":10,"prbs":24,"sample_rate_MHz":15.36,"threequarter_fs":0}},
                     "ue_ips":[first,second],"each_ue_icmp":"6/6","per_du":per_du,
                     "two_ngu_teids_each_direction":True,"ric":"NOT_USED",
                     "srsran_image_scope":"pinned source equivalent CI build",
