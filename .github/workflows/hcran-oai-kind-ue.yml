@@ -1,0 +1,62 @@
+name: H-CRAN OAI live Kubernetes dual UE and GTP-U qualification
+on:
+  push:
+    branches: [experiment/eight-ran-3gpp-20261211]
+    paths:
+      - .github/workflows/hcran-oai-kind-ue.yml
+      - scripts/experiments/hcran_oai_kind_ue.py
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ue:
+    if: github.ref == 'refs/heads/experiment/eight-ran-3gpp-20261211'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      KUBECONFIG: /tmp/hcran-ue-kubeconfig
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 4080110a74bf6ba58804797c5b7216458e2f0a93
+          path: baseline
+          persist-credentials: false
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.21.0
+      - name: Prepare disposable Kubernetes and pinned inputs
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test -d /proc/net/sctp || sudo modprobe sctp
+          test -c /dev/net/tun || sudo modprobe tun
+          test -c /dev/net/tun
+          go install sigs.k8s.io/kind@v0.27.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          "$(go env GOPATH)/bin/kind" create cluster --name hcran-ue --kubeconfig "$KUBECONFIG" --wait 120s
+          # Hosted runner may already provide tcpdump. Avoid unrelated apt sources.
+          if ! command -v tcpdump >/dev/null; then
+            test -f /etc/apt/sources.list.d/ubuntu.sources
+            opts=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 -o APT::Update::Error-Mode=any)
+            sudo apt-get "${opts[@]}" update -qq
+            sudo DEBIAN_FRONTEND=noninteractive apt-get "${opts[@]}" install -y --no-install-recommends tcpdump
+          fi
+          tcpdump --version
+          python3 -m pip install --disable-pip-version-check PyYAML==6.0.2 pymongo==4.10.1
+          python3 -m py_compile scripts/experiments/hcran_oai_kind_ue.py
+      - name: Run live core, CU, DU and RFsim UE with packet evidence
+        run: python3 -u scripts/experiments/hcran_oai_kind_ue.py
+      - name: Destroy disposable cluster
+        if: always()
+        run: |
+          if command -v kind >/dev/null; then kind delete cluster --name hcran-ue --kubeconfig "$KUBECONFIG"; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hcran-oai-kind-ue-${{ github.run_id }}
+          path: ${{ runner.temp }}/hcran-ue-receipt.json
+          if-no-files-found: warn
+          retention-days: 14
