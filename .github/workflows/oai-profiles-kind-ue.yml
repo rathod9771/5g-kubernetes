@@ -42,8 +42,14 @@ jobs:
           go install sigs.k8s.io/kind@v0.27.0
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
           "$(go env GOPATH)/bin/kind" create cluster --name oai-profile-ue --kubeconfig "$KUBECONFIG" --wait 120s
-          sudo apt-get update -qq
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tcpdump
+          # Hosted runner may already provide tcpdump. Avoid unrelated apt sources.
+          if ! command -v tcpdump >/dev/null; then
+            test -f /etc/apt/sources.list.d/ubuntu.sources
+            opts=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 -o APT::Update::Error-Mode=any)
+            sudo apt-get "${opts[@]}" update -qq
+            sudo DEBIAN_FRONTEND=noninteractive apt-get "${opts[@]}" install -y --no-install-recommends tcpdump
+          fi
+          tcpdump --version
           python3 -m pip install --disable-pip-version-check PyYAML==6.0.2 pymongo==4.10.1
           python3 -m py_compile scripts/experiments/oai_profiles_kind_ue.py
       - name: Run live core, CU, DU and RFsim UE with packet evidence

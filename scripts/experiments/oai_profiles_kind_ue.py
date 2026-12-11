@@ -221,18 +221,53 @@ ip link set ogstun up
         limits=dep["spec"]["template"]["spec"]["containers"][0]["resources"]["limits"]
         if limits!=expected:
             raise RuntimeError("Resource ceiling drift "+release)
-        # Read the actual runtime cgroup, including v1 fallback.
-        raw=kub("exec","deployment/"+release,"--","/bin/sh","-ec",
-                "if test -f /sys/fs/cgroup/cpu.max; then cat /sys/fs/cgroup/cpu.max /sys/fs/cgroup/memory.max; else cat /sys/fs/cgroup/cpu/cpu.cfs_quota_us /sys/fs/cgroup/cpu/cpu.cfs_period_us /sys/fs/cgroup/memory/memory.limit_in_bytes; fi")
+        # Privileged containers may see the node cgroup root, not their own.
+        # Bind the observer to the live Pod UID and exact CRI container ID.
+        selected=json.loads(kub("get","pods","-l","app="+release,"-o","json"))["items"]
+        if len(selected)!=1 or selected[0]["status"]["phase"]!="Running":
+            raise RuntimeError("Expected exactly one running RAN pod "+release)
+        p=selected[0]
+        status=p["status"]["containerStatuses"]
+        if len(status)!=1 or not status[0]["ready"] or status[0]["restartCount"]!=0:
+            raise RuntimeError("Unexpected container state "+release)
+        container_id=status[0]["containerID"]
+        if not re.fullmatch(r"containerd://[0-9a-f]{64}",container_id):
+            raise RuntimeError("Unexpected CRI container identity "+release)
+        cid=container_id.split("://",1)[1]
+        node=CLUSTER+"-control-plane"
+        if p["spec"]["nodeName"]!=node:
+            raise RuntimeError("Unexpected workload node "+release)
+        def node_exec(*args):
+            return sh("docker","exec",node,*args)
+        inspect=json.loads(node_exec("crictl","inspect",cid))
+        if inspect["status"]["id"]!=cid or inspect["status"]["state"]!="CONTAINER_RUNNING":
+            raise RuntimeError("CRI container identity/state mismatch "+release)
+        pid=int(inspect["info"]["pid"])
+        if pid<2:
+            raise RuntimeError("Invalid CRI container PID")
+        entries=node_exec("cat","/proc/"+str(pid)+"/cgroup").splitlines()
+        unified=[line.split(":",2)[2] for line in entries if line.startswith("0::")]
+        if len(unified)!=1:
+            raise RuntimeError("Expected cgroup v2 on hosted Ubuntu runner: "+str(entries))
+        cg=unified[0]
+        if not cg.startswith("/") or ".." in Path(cg).parts or cid not in Path(cg).name:
+            raise RuntimeError("Container-specific cgroup identity mismatch: "+cg)
+        uid=p["metadata"]["uid"]
+        if uid not in cg and uid.replace("-","_") not in cg:
+            raise RuntimeError("Pod UID missing from runtime cgroup: "+cg)
+        root="/sys/fs/cgroup"+cg
+        raw=node_exec("cat",root+"/cpu.max",root+"/memory.max")
+        print("CGROUP_RUNTIME",release,repr(raw.strip()),flush=True)
         vals=raw.split()
         if len(vals)!=3 or not all(v.isdigit() for v in vals):
-            raise RuntimeError("Unbounded or unreadable runtime cgroup "+release)
+            raise RuntimeError("Unbounded or unreadable container-specific cgroup "+release+": "+repr(raw))
         quota,period,mem=map(int,vals)
         expected_cpu=.5 if expected["cpu"]=="500m" else 1
         expected_mem={"512Mi":512*1024**2,"1Gi":1024**3,"2Gi":2*1024**3}[expected["memory"]]
         if period<=0 or abs(quota/period-expected_cpu)>1e-6 or mem!=expected_mem:
             raise RuntimeError("Runtime cgroup ceiling differs from profile "+release)
-        resources[release]={"limits":limits,"cpu_quota_cores":quota/period,"memory_bytes":mem}
+        resources[release]={"limits":limits,"cpu_quota_cores":quota/period,"memory_bytes":mem,
+                            "observer":"kind-node CRI PID cgroup v2","pod_uid":uid,"container_id":cid,"cgroup_path":cg}
     fog_proof=None
     if PROFILE=="fran":
         chart=ROOT/"helm/fog-compute"
