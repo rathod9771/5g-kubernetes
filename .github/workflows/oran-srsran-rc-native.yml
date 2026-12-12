@@ -1,0 +1,64 @@
+name: O-RAN srsRAN native RC component and scheduler qualification
+on:
+  push:
+    branches: [experiment/oran-conformance-20261210]
+    paths:
+      - .github/workflows/oran-srsran-rc-native.yml
+      - scripts/experiments/oran_srsran_rc_native_tests.py
+      - scripts/experiments/oran_srsran_rc_native_receipt.py
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    if: github.ref == 'refs/heads/experiment/oran-conformance-20261210'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare pinned disposable source and test-only overlay
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          mkdir -p "$RUNNER_TEMP/rc-native-evidence"
+          SRC="$RUNNER_TEMP/rc-native-source"
+          git init -q "$SRC"
+          git -C "$SRC" remote add origin https://github.com/herlesupreeth/srsRAN_Project.git
+          PIN=11c9bbabb69873752500d676f55e0034f6caa5c5
+          git -C "$SRC" fetch --depth=1 origin "$PIN"
+          git -C "$SRC" checkout --detach FETCH_HEAD
+          test "$(git -C "$SRC" rev-parse HEAD)" = "$PIN"
+          python3 scripts/experiments/oran_srsran_rc_native_tests.py "$SRC" | tee "$RUNNER_TEMP/rc-native-evidence/source-audit.txt"
+          git -C "$SRC" diff --check
+          test "$(git -C "$SRC" diff --name-only)" = tests/unittests/du_manager/procedures/du_ue_ric_configuration_procedure_test.cpp
+          git -C "$SRC" diff > "$RUNNER_TEMP/rc-native-evidence/test-only.patch"
+      - name: Install native test build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends cmake ninja-build gcc g++ pkg-config libfftw3-dev libmbedtls-dev libsctp-dev libyaml-cpp-dev libgtest-dev libzmq3-dev
+      - name: Build actual upstream E2, DU and scheduler test executables
+        run: |
+          set -euo pipefail
+          SRC="$RUNNER_TEMP/rc-native-source"
+          BUILD="$RUNNER_TEMP/rc-native-build"
+          cmake -S "$SRC" -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DENABLE_UHD=OFF -DENABLE_DPDK=OFF -DENABLE_ZEROMQ=ON -DENABLE_EXPORT=ON -DMARCH=native
+          grep -qx 'BUILD_TESTING:BOOL=ON' "$BUILD/CMakeCache.txt"
+          cmake --build "$BUILD" --target e2_ric_control_procedure_test du_ue_config_test scheduler_test --parallel 2
+      - name: Execute targeted native component tests
+        run: |
+          set -euo pipefail
+          BUILD="$RUNNER_TEMP/rc-native-build/tests/unittests"
+          OUT="$RUNNER_TEMP/rc-native-evidence"
+          "$BUILD/e2/e2_ric_control_procedure_test" --gtest_filter='e2_test_setup.ric_control_procedure_*' --gtest_output="xml:$OUT/e2.xml" | tee "$OUT/e2.log"
+          "$BUILD/du_manager/du_ue_config_test" --gtest_filter='du_ue_ric_config_tester.*' --gtest_output="xml:$OUT/du.xml" | tee "$OUT/du.log"
+          "$BUILD/scheduler/scheduler_test" --gtest_filter='single_slice_limited_max_rbs_scheduler_test.*:multi_slice_with_prio_slice_scheduler_test.*' --gtest_output="xml:$OUT/scheduler.xml" | tee "$OUT/scheduler.log"
+          python3 scripts/experiments/oran_srsran_rc_native_receipt.py "$OUT"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: oran-srsran-rc-native-${{ github.run_id }}
+          path: ${{ runner.temp }}/rc-native-evidence/
+          retention-days: 14
+          if-no-files-found: warn
