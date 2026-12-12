@@ -11,6 +11,7 @@ on:
       - scripts/experiments/oran_rc_srsran_renderer.py
       - scripts/experiments/oran_rc_ric_service.py
       - scripts/experiments/oran_k8s_srsran_rc_live.py
+      - scripts/experiments/oran_rc_wire_identity.py
   workflow_dispatch:
 permissions:
   contents: read
@@ -49,6 +50,7 @@ jobs:
         run: |
           bash -n scripts/experiments/oran_rc_ric_image.sh
           bash -n scripts/experiments/oran_rc_srsran_build.sh
+          python3 scripts/experiments/oran_rc_wire_identity.py self-test
           python3 -m py_compile scripts/experiments/oran_rc_scheduler_runtime_overlay.py scripts/experiments/oran_rc_srsran_renderer.py scripts/experiments/oran_rc_ric_service.py
           python3 scripts/experiments/oran_srsran_kpm_callback_evidence.py --self-test
           python3 -m py_compile scripts/experiments/oran_k8s_ric_service.py scripts/experiments/oran_k8s_ric_pod.py scripts/experiments/oran_k8s_srsran_rc_live.py scripts/experiments/oran_k8s_ric_kpm_resource.py
@@ -61,6 +63,12 @@ jobs:
           "$(go env GOPATH)/bin/kind" create cluster --name oran-ci --kubeconfig "$KUBECONFIG" --wait 120s
           kubectl --context kind-oran-ci get nodes
           python3 -m pip install --disable-pip-version-check PyYAML==6.0.2 pymongo==4.10.1
+      - name: Verify installed packet decoder before expensive source builds
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tshark
+          tshark --version
+          python3 scripts/experiments/oran_rc_wire_identity.py preflight
       - name: Build isolated srsRAN with qualified RRM correction and state hook
         run: bash scripts/experiments/oran_rc_srsran_build.sh
       - name: Load approved experiment images and packet decoder

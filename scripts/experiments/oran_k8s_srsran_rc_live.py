@@ -13,6 +13,7 @@ import yaml
 import oran_k8s_oai_signaling as k
 from oran_oai_one_ue import align_core_session
 import oran_rc_ric_service as rp
+from oran_rc_wire_identity import CU, DU, preflight, complete_snapshot, unique_pair, resolve_field
 
 k.NS="oran-srsran-rc-live-ci"
 k.CU="localhost/oran-ci/srsran:25.04.0-11c9bbabb6"
@@ -173,14 +174,16 @@ exit 1
                 rp.check(ric_proof)
                 # Only a single synthetic UE is permitted; bind control to F1AP wire identity.
                 snapshot=out/"rc-precontrol.pcap"
-                snapshot.write_bytes(pcap.read_bytes())
+                complete_snapshot(pcap,snapshot)
                 fields=k.sh("tshark","-G","fields")
-                ids=[line.split("\t")[2] for line in fields.splitlines() if line.startswith("F\t") and len(line.split("\t"))>2 and line.split("\t")[2].lower()=="f1ap.gnb_cu_ue_f1ap_id"]
-                if len(ids)!=1: raise RuntimeError("Missing CU UE F1AP decoder field")
-                raw=k.sh("tshark","-n","-r",str(snapshot),"-Y",ids[0],"-T","fields","-e",ids[0])
-                observed={int(v) for line in raw.splitlines() for v in line.split(",") if v.isdecimal()}
-                if len(observed)!=1: raise RuntimeError("Expected exactly one wire CU UE F1AP ID")
-                ue_id=observed.pop()
+                ids=preflight(fields)
+                cu_peer=k.pod_for("srsran-cu")["status"]["podIP"]
+                du_peer=k.pod_for("srsran-du")["status"]["podIP"]
+                cu_svc=json.loads(k.kub("get","svc","srsran-cu","-o","json"))["spec"]["clusterIP"]
+                peer_filter=f"((ip.src=={du_peer} && (ip.dst=={cu_peer} || ip.dst=={cu_svc})) || ((ip.src=={cu_peer} || ip.src=={cu_svc}) && ip.dst=={du_peer}))"
+                raw=k.sh("tshark","-n","-r",str(snapshot),"-d","sctp.port==38472,f1ap","-Y",f"{peer_filter} && {ids[CU]} && {ids[DU]}","-T","fields","-e",ids[CU],"-e",ids[DU])
+                ue_id,du_ue_id=unique_pair(raw)
+                print("RC_F1AP_UE_IDENTITY="+json.dumps({"cu_ue_id":ue_id,"du_ue_id":du_ue_id,"cu_ip":cu_peer,"du_ip":du_peer,"decoder_fields":ids}),flush=True)
                 ping_proc=subprocess.Popen(["kubectl","--context",k.CTX,"-n",ns,"exec","deployment/srsran-du","-c","ue","--","ping","-I","oaitun_ue1","-c","48","-i","0.5","-W","2","10.45.0.1"],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
                 try:
                     x=rp.monitor(ric_ip,ric_proof,ue_id)
@@ -239,9 +242,7 @@ exit 1
             raise RuntimeError("Missing ordered successful NGAP/F1AP setup")
         fields=k.sh("tshark","-G","fields")
         def field(name):
-            matches=[line.split("\t")[2] for line in fields.splitlines() if line.startswith("F\t") and len(line.split("\t"))>2 and line.split("\t")[2].lower()==("e2ap."+name+"_element").lower()]
-            if len(matches)!=1: raise RuntimeError("Missing E2AP field "+name)
-            return matches[0]
+            return resolve_field(fields,"e2ap."+name+"_element")
         rp.wire(pcap,ric_proof)
         def e2frames(msg,src,dst):
             def endpoint(direction,ip):
@@ -266,7 +267,7 @@ exit 1
                  "setup":setup,"NAS_registration":True,"PDU_session":True,"UE_ipv4":True,"icmp":[4,4],"active_ping":[48,48],
                  "G_PDU_counts":counts,"capture_sha256":hashlib.sha256(pcap.read_bytes()).hexdigest(),"image_ids":images,
                  "no_container_restarts":True,"cleanup":True,"E2":True,"RC_style":2,"RC_action":6,"e2_wire":e2,
-                 "wire_cu_ue_f1ap_id":ue_id,"scheduler_ue":target,"applied_scheduler_states":states,
+                 "wire_cu_ue_f1ap_id":ue_id,"wire_du_ue_f1ap_id":du_ue_id,"scheduler_ue":target,"applied_scheduler_states":states,
                  "policy_ratios":[100,25,100],"baseline_scope":"explicit 100 percent policy, not default config",
                  "scheduler_state_readback":True,"actual_grant_effect":False,"aggregate_slice_control":False,
                  "RIC_pod":ric_proof,"OSM":False,"production_decision":"NO_GO"}
