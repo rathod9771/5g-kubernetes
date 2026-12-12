@@ -6,6 +6,7 @@ on:
       - .github/workflows/oran-k8s-srsran-ric-service-kpm.yml
       - scripts/experiments/oran_k8s_srsran_ric_service_kpm.py
       - scripts/experiments/oran_k8s_ric_service.py
+      - scripts/experiments/oran_srsran_kpm_callback_evidence.py
   workflow_dispatch:
 permissions:
   contents: read
@@ -43,6 +44,7 @@ jobs:
       - name: Preflight RIC packaging and harness syntax
         run: |
           bash -n scripts/experiments/oran_k8s_ric_image.sh
+          python3 scripts/experiments/oran_srsran_kpm_callback_evidence.py --self-test
           python3 -m py_compile scripts/experiments/oran_k8s_ric_service.py scripts/experiments/oran_k8s_ric_pod.py scripts/experiments/oran_k8s_srsran_ric_service_kpm.py scripts/experiments/oran_k8s_ric_kpm_resource.py
       - name: Start disposable Kubernetes
         run: |
@@ -108,6 +110,7 @@ jobs:
           python3 kpm-reference/experiments/oai-ngap-2026w13/stage4/flexric_asn_compat.py "$SRC/src/xApp/db/sqlite3/sqlite3_wrapper.c"
           python3 scripts/experiments/srsran_kpm_xapp_guard.py "$SRC/examples/xApp/c/monitor/xapp_kpm_moni.c" | tee -a "$RUNNER_TEMP/oran-ue-evidence/source-pins.txt"
           python3 scripts/experiments/oran_k8s_ric_kpm_resource.py "$SRC" | tee -a "$RUNNER_TEMP/oran-ue-evidence/source-pins.txt"
+          python3 scripts/experiments/oran_srsran_kpm_callback_evidence.py "$SRC/examples/xApp/c/monitor/xapp_kpm_moni.c" | tee -a "$RUNNER_TEMP/oran-ue-evidence/source-pins.txt"
           git -C "$SRC" diff --check
           cmake -S "$SRC" -B "$SRC/build" -DE2AP_VERSION=E2AP_V3 -DKPM_VERSION=KPM_V3_00 -DASN1C_EXEC_PATH=/opt/asn1c-flexric/bin/asn1c -DCMAKE_BUILD_TYPE=RelWithDebInfo
           cmake --build "$SRC/build" --target nearRT-RIC kpm_sm rc_sm xapp_kpm_moni --parallel 2

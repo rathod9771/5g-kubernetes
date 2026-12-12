@@ -13,6 +13,7 @@ import yaml
 import oran_k8s_oai_signaling as k
 from oran_oai_one_ue import align_core_session
 import oran_k8s_ric_service as rp
+from oran_srsran_kpm_callback_evidence import callback_sequences
 
 k.NS="oran-srsran-ric-svc-ci"
 k.CU="localhost/oran-ci/srsran:25.04.0-11c9bbabb6"
@@ -183,14 +184,17 @@ exit 1
                 for value in frozen.SIM.values(): logs=re.sub(re.escape(value),"[SYNTH]",logs,flags=re.I)
                 print("KPM xApp bounded diagnostics:\n"+logs[-12000:],flush=True)
                 subs=logs.count("Successfully subscribed to RAN_FUNC_ID 2")
-                inds=len(re.findall(r"\bKPM ind_msg latency\s*=\s*\d+",logs,re.I))
+                sequences=callback_sequences(x.stdout)
+                inds=len(sequences)
+                timestamp_records=len(re.findall(r"^KPM_TIMESTAMP_UNQUALIFIED ",x.stdout,re.M))
+                print("KPM_CALLBACK_EVIDENCE="+json.dumps({"completed":inds,"sequence":sequences,"raw_timestamp_records":timestamp_records,"latency_qualified":False}),flush=True)
                 match=re.search(r"48 packets transmitted,\s*(\d+) (?:packets )?received",traffic)
                 selected=x.stdout.count("KPM_SELECTED_REPORT_STYLE_1")
                 skipped=x.stdout.count("KPM_SKIP_REPORT_STYLE_ENUM")
                 numeric=len(re.findall(r"^KPM_NUMERIC_VALUE ",x.stdout,re.M))
                 missing=len(re.findall(r"^KPM_MISSING_VALUE ",x.stdout,re.M))
                 deletes=x.stdout.count("E42 SUBSCRIPTION DELETE RESPONSE rx")
-                if x.returncode or selected!=1 or subs!=1 or inds<3 or numeric<1 or deletes<1 or not match or int(match.group(1))!=48:
+                if x.returncode or selected!=1 or subs!=1 or inds<3 or timestamp_records!=inds or numeric<1 or deletes<1 or not match or int(match.group(1))!=48:
                     raise RuntimeError(f"KPM gates failed: xApp={x.returncode}, subscriptions={subs}, indications={inds}")
                 rp.check(ric_proof)
                 time.sleep(2)
@@ -255,7 +259,7 @@ exit 1
         receipt={"status":"SRSRAN_KUBERNETES_RIC_SERVICE_JOB_LIVE_UE_DU_KPM_PASS","source_sha":os.getenv("GITHUB_SHA"),
                  "setup":setup,"NAS_registration":True,"PDU_session":True,"UE_ipv4":True,"icmp":[4,4],
                  "G_PDU_counts":counts,"capture_sha256":hashlib.sha256(pcap.read_bytes()).hexdigest(),
-                 "image_ids":images,"F1U_port":38472,"N3_port":2152,"experimental_port_overlay":True,"no_container_restarts":True,"cleanup":True,"E2":True,"KPM":True,"KPM_scope":"DU report style 1 only","kpm_subscription_callbacks":subs,"kpm_indication_callbacks":inds,"numeric_measurements":numeric,"missing_measurements":missing,"skipped_styles":skipped,"subscription_deletions":deletes,"active_ping":[48,48],"e2_wire":e2,"RIC_location":"Kubernetes Deployment via SCTP ClusterIP Service; separate xApp Job","RIC_pod":ric_proof,"OSM":False,"production_decision":"NO_GO"}
+                 "image_ids":images,"F1U_port":38472,"N3_port":2152,"experimental_port_overlay":True,"no_container_restarts":True,"cleanup":True,"E2":True,"KPM":True,"KPM_scope":"DU report style 1 only","kpm_subscription_callbacks":subs,"kpm_indication_callbacks":inds,"kpm_callback_sequence":sequences,"kpm_latency_qualified":False,"kpm_raw_timestamp_records":timestamp_records,"numeric_measurements":numeric,"missing_measurements":missing,"skipped_styles":skipped,"subscription_deletions":deletes,"active_ping":[48,48],"e2_wire":e2,"RIC_location":"Kubernetes Deployment via SCTP ClusterIP Service; separate xApp Job","RIC_pod":ric_proof,"OSM":False,"production_decision":"NO_GO"}
         (out/"oran-k8s-srsran-ric-service-kpm-receipt.json").write_text(json.dumps(receipt,indent=2)+"\n")
         print(json.dumps(receipt),flush=True)
     except Exception:
