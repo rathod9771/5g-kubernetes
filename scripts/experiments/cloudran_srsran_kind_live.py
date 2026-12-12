@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Live Cloud-RAN srsRAN control-plane pilot on disposable hosted kind."""
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -147,7 +148,30 @@ ip link set ogstun up
     du_assoc=kub("exec","deployment/"+DU,"--","cat","/proc/net/sctp/assocs")
     if by_app[DU]["status"]["podIP"] not in cu_assoc or len(cu_assoc.splitlines())<3 or len(du_assoc.splitlines())<2:
         raise RuntimeError("Missing simultaneous SCTP association evidence")
-    evidence={"status":"CLOUDRAN_SRSRAN_KUBERNETES_NGAP_F1AP_PASS","source_image_scope":"pinned source equivalent CI build, not exact HP bytes","source_sha":os.getenv("GITHUB_SHA"),
+    # The previous run received NG Setup briefly, then died on a UDP bind
+    # collision. Require both real sockets on the exact running Pod IP.
+    sockets={}
+    for role,release,expected in (("cu",CU,(2152,38472)),("du",DU,(38472,))):
+        raw=kub("exec","deployment/"+release,"--","cat","/proc/net/udp")
+        local=[line.split()[1].upper() for line in raw.splitlines()[1:] if len(line.split())>2]
+        ip=by_app[release]["status"]["podIP"]
+        addr=ipaddress.IPv4Address(ip).packed[::-1].hex().upper()
+        for port in expected:
+            if local.count(f"{addr}:{port:04X}")!=1 or f"00000000:{port:04X}" in local:
+                raise RuntimeError("Missing unique explicit UDP bind "+role+" "+str(port))
+        svc=json.loads(kub("get","svc",release,"-o","json"))
+        f1u=[p for p in svc["spec"]["ports"] if p["name"]=="f1u"]
+        if len(f1u)!=1 or (f1u[0]["port"],f1u[0]["targetPort"],f1u[0]["protocol"])!=(38472,38472,"UDP"):
+            raise RuntimeError("F1-U Service drift "+role)
+        sockets[role]={"pod_ip":ip,"udp_ports":list(expected),"f1u_service_port":38472}
+    print("GTP_SOCKET_OBSERVATION="+json.dumps(sockets),flush=True)
+    # Recheck pod continuity after a short stability window.
+    time.sleep(15)
+    for p in json.loads(kub("get","pods","-o","json"))["items"]:
+        app=p["metadata"]["labels"].get("app")
+        if app not in by_app or p["metadata"]["uid"]!=by_app[app]["metadata"]["uid"] or p["status"]["phase"]!="Running" or any(c["restartCount"] or "running" not in c["state"] for c in p["status"]["containerStatuses"]):
+            raise RuntimeError("Workload did not remain continuously running")
+    evidence={"status":"CLOUDRAN_SRSRAN_KUBERNETES_NGAP_F1AP_PASS","socket_proof":sockets,"experimental_f1u_port":38472,"n3_port":2152,"transport_overlay":True,"source_image_scope":"pinned source equivalent CI build, not exact HP bytes","source_sha":os.getenv("GITHUB_SHA"),
               "kubernetes_version":json.loads(kub("version","-o","json"))["serverVersion"]["gitVersion"],
               "image_ids":ids,"core_nf_processes":11,"ngap_setup":True,"f1ap_setup":True,
               "sctp_peer_tables_sha256":hashlib.sha256((cu_assoc+du_assoc).encode()).hexdigest(),
