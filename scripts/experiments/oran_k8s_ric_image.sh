@@ -15,6 +15,14 @@ for plugin in libkpm_sm.so librc_sm.so; do
   install -m 0755 "/usr/local/lib/flexric/$plugin" "$CTX/plugins/$plugin"
 done
 install -m 0644 /usr/local/etc/flexric/flexric.conf "$CTX/conf/flexric.conf"
+# The pinned monitor loads this non-ELF resource at runtime.
+cmp "$SRC/src/sm/kpm_sm/28_552_kpm_meas.txt" "$SRC/build/28_552_kpm_meas.txt"
+install -m 0644 "$SRC/build/28_552_kpm_meas.txt" "$CTX/ric/28_552_kpm_meas.txt"
+test -s "$CTX/ric/28_552_kpm_meas.txt"
+strings "$CTX/ric/xapp_kpm_moni" > "$CTX/monitor-strings.txt"
+grep -Fx /opt/ric/28_552_kpm_meas.txt "$CTX/monitor-strings.txt"
+rm "$CTX/monitor-strings.txt"
+sha256sum "$CTX/ric/28_552_kpm_meas.txt" | tee -a "$RUNNER_TEMP/oran-ue-evidence/source-pins.txt"
 # ldd reports transitive DT_NEEDED libraries for each executable and dlopen plugin.
 # Use a synchronous fixed manifest, not process substitution with a live find producer.
 manifest=("$CTX/ric/nearRT-RIC" "$CTX/ric/xapp_kpm_moni" "$CTX/plugins/libkpm_sm.so" "$CTX/plugins/librc_sm.so")
@@ -64,10 +72,15 @@ RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no
 COPY ric/ /opt/ric/
 COPY plugins/ /usr/local/lib/flexric/
 COPY conf/ /usr/local/etc/flexric/
+RUN test -s /opt/ric/28_552_kpm_meas.txt
 RUN /opt/ric/run --list /opt/ric/nearRT-RIC && /opt/ric/run --list /opt/ric/xapp_kpm_moni && /opt/ric/run --list /usr/local/lib/flexric/libkpm_sm.so && /opt/ric/run --list /usr/local/lib/flexric/librc_sm.so
 EOF
 IMAGE=localhost/oran-ci/flexric:pod-runtime
 docker build --build-arg "BASE=$BASE" -t "$IMAGE" "$CTX"
+expected_resource="$(sha256sum "$CTX/ric/28_552_kpm_meas.txt" | cut -d ' ' -f1)"
+actual_resource="$(docker run --rm --network none --entrypoint sha256sum "$IMAGE" /opt/ric/28_552_kpm_meas.txt | cut -d ' ' -f1)"
+test "$expected_resource" = "$actual_resource"
+printf 'KPM_CONTAINER_RESOURCE_PASS sha256=%s\n' "$actual_resource"
 kind load docker-image "$IMAGE" --name oran-ci
 expected="$(docker image inspect "$IMAGE" --format '{{.Id}}')"
 actual="$(docker exec oran-ci-control-plane crictl inspecti "$IMAGE" | python3 -c 'import json,sys; print(json.load(sys.stdin)["status"]["id"])')"

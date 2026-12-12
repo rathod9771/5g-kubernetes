@@ -7,6 +7,7 @@ on:
       - scripts/experiments/oran_k8s_oai_ric_pod_kpm.py
       - scripts/experiments/oran_k8s_ric_pod.py
       - scripts/experiments/oran_k8s_ric_image.sh
+      - scripts/experiments/oran_k8s_ric_kpm_resource.py
   workflow_dispatch:
 permissions:
   contents: read
@@ -37,7 +38,7 @@ jobs:
       - name: Preflight RIC packaging and harness syntax
         run: |
           bash -n scripts/experiments/oran_k8s_ric_image.sh
-          python3 -m py_compile scripts/experiments/oran_k8s_ric_pod.py scripts/experiments/oran_k8s_oai_ric_pod_kpm.py
+          python3 -m py_compile scripts/experiments/oran_k8s_ric_pod.py scripts/experiments/oran_k8s_oai_ric_pod_kpm.py scripts/experiments/oran_k8s_ric_kpm_resource.py
       - name: Start disposable Kubernetes
         run: |
           set -euo pipefail
@@ -98,6 +99,7 @@ jobs:
           (cd "$RUNNER_TEMP/flexric-asn1c"; autoreconf -iv; ./configure --prefix=/opt/asn1c-flexric; make -j2; sudo make install)
           python3 kpm-reference/experiments/oai-ngap-2026w13/stage4/flexric_asn_compat.py "$SRC/src/xApp/db/sqlite3/sqlite3_wrapper.c"
           python3 kpm-reference/experiments/oai-ngap-2026w13/stage4s/patch_kpm_xapp_slice.py --source "$SRC/examples/xApp/c/monitor/xapp_kpm_moni.c" --out "$RUNNER_TEMP/oran-ue-evidence/kpm-slice.txt"
+          python3 scripts/experiments/oran_k8s_ric_kpm_resource.py "$SRC" | tee -a "$RUNNER_TEMP/oran-ue-evidence/source-pins.txt"
           git -C "$SRC" diff --check
           cmake -S "$SRC" -B "$SRC/build" -DE2AP_VERSION=E2AP_V3 -DKPM_VERSION=KPM_V3_00 -DASN1C_EXEC_PATH=/opt/asn1c-flexric/bin/asn1c
           cmake --build "$SRC/build" --target nearRT-RIC kpm_sm rc_sm xapp_kpm_moni --parallel 2

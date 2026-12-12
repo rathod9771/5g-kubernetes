@@ -42,6 +42,14 @@ def start():
            "listener":k.kub("exec","deployment/"+LABEL,"--","ss","-H","-lnS").strip(),
            "transport_scope":"direct pod IP; no Service qualification"}
     if ":36421" not in proof["listener"]: raise RuntimeError("Missing E2 SCTP listener")
+    resource=k.kub("exec","deployment/"+LABEL,"--","/bin/sh","-ec",
+        "test -r /opt/ric/28_552_kpm_meas.txt; test -s /opt/ric/28_552_kpm_meas.txt; sha256sum /opt/ric/28_552_kpm_meas.txt").strip()
+    proof["kpm_dictionary_sha256"]=resource.split()[0]
+    expected_resource=k.sh("docker","run","--rm","--network","none","--entrypoint","sha256sum",IMAGE,"/opt/ric/28_552_kpm_meas.txt").split()[0]
+    if proof["kpm_dictionary_sha256"]!=expected_resource:
+        raise RuntimeError("KPM dictionary identity mismatch")
+    if ":36422" not in proof["listener"]: raise RuntimeError("Missing E42 SCTP listener")
+    print("KPM_POD_RESOURCE_PASS "+resource,flush=True)
     print("RIC_POD_PROOF="+json.dumps(proof),flush=True)
     return ip,proof
 
