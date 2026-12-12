@@ -1,0 +1,77 @@
+name: O-RAN srsRAN RC scheduler state persistence and reversal
+on:
+  push:
+    branches: [experiment/oran-conformance-20261210]
+    paths:
+      - .github/workflows/oran-srsran-rc-state.yml
+      - scripts/experiments/oran_srsran_rc_scheduler_state.py
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  state:
+    if: github.ref == 'refs/heads/experiment/oran-conformance-20261210'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare pinned disposable source
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          mkdir -p "$RUNNER_TEMP/rc-state-evidence"
+          SRC="$RUNNER_TEMP/rc-state-source"
+          git init -q "$SRC"
+          git -C "$SRC" remote add origin https://github.com/herlesupreeth/srsRAN_Project.git
+          PIN=11c9bbabb69873752500d676f55e0034f6caa5c5
+          git -C "$SRC" fetch --depth=1 origin "$PIN"
+          git -C "$SRC" checkout --detach FETCH_HEAD
+          test "$(git -C "$SRC" rev-parse HEAD)" = "$PIN"
+          python3 scripts/experiments/oran_srsran_rc_scheduler_state.py tests "$SRC"
+          git -C "$SRC" diff --check
+          git -C "$SRC" diff > "$RUNNER_TEMP/rc-state-evidence/test-only.patch"
+      - name: Install native test dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends cmake ninja-build gcc g++ pkg-config libfftw3-dev libmbedtls-dev libsctp-dev libyaml-cpp-dev libgtest-dev libzmq3-dev
+      - name: Build pinned scheduler state tests
+        run: |
+          set -euo pipefail
+          cmake -S "$RUNNER_TEMP/rc-state-source" -B "$RUNNER_TEMP/rc-state-build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DENABLE_UHD=OFF -DENABLE_DPDK=OFF -DENABLE_ZEROMQ=ON -DENABLE_EXPORT=ON -DMARCH=native
+          cmake --build "$RUNNER_TEMP/rc-state-build" --target ue_scheduler_test --parallel 2
+      - name: Reproduce baseline state-copy omission
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/rc-state-evidence"
+          BIN="$RUNNER_TEMP/rc-state-build/tests/unittests/scheduler/ue_scheduling/ue_scheduler_test"
+          rc=0
+          "$BIN" --gtest_filter='ue_configuration_test.oran_rc_*' --gtest_output="xml:$OUT/baseline.xml" > "$OUT/baseline.log" 2>&1 || rc=$?
+          cat "$OUT/baseline.log"
+          test "$rc" -eq 1
+          python3 scripts/experiments/oran_srsran_rc_scheduler_state.py baseline "$OUT"
+      - name: Apply narrow experimental RRM copy correction
+        run: |
+          set -euo pipefail
+          SRC="$RUNNER_TEMP/rc-state-source"
+          python3 scripts/experiments/oran_srsran_rc_scheduler_state.py fix "$SRC"
+          git -C "$SRC" diff --check
+          git -C "$SRC" diff -- lib/scheduler/config/ue_configuration.cpp > "$RUNNER_TEMP/rc-state-evidence/rrm-copy.patch"
+          test -s "$RUNNER_TEMP/rc-state-evidence/rrm-copy.patch"
+          cmake --build "$RUNNER_TEMP/rc-state-build" --target ue_scheduler_test --parallel 2
+      - name: Validate corrected state and existing UE configuration regressions
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/rc-state-evidence"
+          BIN="$RUNNER_TEMP/rc-state-build/tests/unittests/scheduler/ue_scheduling/ue_scheduler_test"
+          "$BIN" --gtest_filter='ue_configuration_test.oran_rc_*' --gtest_output="xml:$OUT/corrected.xml" | tee "$OUT/corrected.log"
+          "$BIN" --gtest_filter='ue_configuration_test.*' --gtest_output="xml:$OUT/regression.xml" | tee "$OUT/regression.log"
+          python3 scripts/experiments/oran_srsran_rc_scheduler_state.py corrected "$OUT"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: oran-srsran-rc-state-${{ github.run_id }}
+          path: ${{ runner.temp }}/rc-state-evidence/
+          retention-days: 14
+          if-no-files-found: warn
