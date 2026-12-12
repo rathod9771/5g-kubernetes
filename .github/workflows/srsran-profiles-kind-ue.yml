@@ -1,0 +1,124 @@
+name: vC-RAN and Fog-RAN srsRAN live Kubernetes ZMQ UE qualification
+on:
+  push:
+    branches: [experiment/eight-ran-3gpp-20261211]
+    paths:
+      - .github/workflows/srsran-profiles-kind-ue.yml
+      - scripts/experiments/srsran_profiles_kind_ue.py
+      - scripts/experiments/cloudran_srsran_kind_ue_helpers.py
+      - scripts/experiments/cloudran_oai_one_ue.py
+      - scripts/experiments/srsran_profiles_kind_ue_renderer.py
+      - helm/cran-srsran/**
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  lifecycle:
+    if: github.ref == 'refs/heads/experiment/eight-ran-3gpp-20261211'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 115
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [vcran, fran]
+    env:
+      QUALIFICATION_PROFILE: ${{ matrix.profile }}
+      KUBECONFIG: /tmp/cloudran-srs-ue-kubeconfig
+      SRS_IMAGE: localhost/cloudran-srs-ue/srsran:25.04.0-11c9bbabb6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 4080110a74bf6ba58804797c5b7216458e2f0a93
+          path: baseline
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: OPENAIRINTERFACE/openairinterface5g
+          ref: 31eb466a7d598a7f0a8850b0a7405dca16290b9a
+          path: ue-source
+          persist-credentials: false
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.21.0
+      - name: Start disposable Kubernetes
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          go install sigs.k8s.io/kind@v0.27.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          "$(go env GOPATH)/bin/kind" create cluster --name cloudran-srs-ue --kubeconfig "$KUBECONFIG" --wait 120s
+          kubectl --context kind-cloudran-srs-ue get nodes
+          python3 -m pip install --disable-pip-version-check PyYAML==6.0.2 pymongo==4.10.1
+      - name: Source-build unmodified pinned srsRAN
+        run: bash scripts/experiments/hcransrs_build.sh
+      - name: Load approved experiment images and packet decoder
+        run: |
+          set -euo pipefail
+          if ! command -v tcpdump >/dev/null || ! command -v tshark >/dev/null; then
+            test -f /etc/apt/sources.list.d/ubuntu.sources
+            opts=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 -o APT::Update::Error-Mode=any)
+            sudo apt-get "${opts[@]}" update -qq
+            sudo DEBIAN_FRONTEND=noninteractive apt-get "${opts[@]}" install -y --no-install-recommends tcpdump tshark
+          fi
+          test -d /proc/net/sctp || sudo modprobe sctp
+          CORE_PIN=docker.io/gradiant/open5gs@sha256:f8a3aa0115c5cf97a7a757e35a7ee78f5f8dae0d842e0f09c14d4d7597ad6ff3
+          CORE_LOCAL=localhost/cloudran-srs-ue/open5gs:2.7.2-f8a3aa0115c5
+          docker pull "$CORE_PIN"
+          docker tag "$CORE_PIN" "$CORE_LOCAL"
+          test "$(docker image inspect "$CORE_PIN" --format '{{.Id}}')" = "$(docker image inspect "$CORE_LOCAL" --format '{{.Id}}')"
+          UE_PIN=oaisoftwarealliance/oai-nr-ue@sha256:41c40d8483e8e485feffff9c478d992f45eb592943d87b36ef26a44ccdd654a3
+          MONGO_PIN=docker.io/library/mongo@sha256:8b6d8f5bbedb25cb73517b65cf99f13aeb75ad5b157a56c479287a840bbad3ac
+          docker pull "$UE_PIN"
+          docker pull "$MONGO_PIN"
+          docker run --rm --network none --entrypoint /bin/sh "$UE_PIN" -ec 'test -s /usr/local/lib/liboai_zmqdevif.so; sha256sum /usr/local/lib/liboai_zmqdevif.so /opt/oai-nr-ue/bin/nr-uesoftmodem' >> "$RUNNER_TEMP/oran-k8s-image-proof.txt"
+          test "$(git -C ue-source rev-parse HEAD)" = 31eb466a7d598a7f0a8850b0a7405dca16290b9a
+          docker tag "$UE_PIN" localhost/cloudran-srs-ue/oai-nr-ue:zmq-w25
+          docker tag "$MONGO_PIN" localhost/cloudran-srs-ue/mongo:6-frozen
+          test "$(docker image inspect "$UE_PIN" --format '{{.Id}}')" = "$(docker image inspect localhost/cloudran-srs-ue/oai-nr-ue:zmq-w25 --format '{{.Id}}')"
+          test "$(docker image inspect "$MONGO_PIN" --format '{{.Id}}')" = "$(docker image inspect localhost/cloudran-srs-ue/mongo:6-frozen --format '{{.Id}}')"
+          for image in "$SRS_IMAGE" "$CORE_LOCAL" localhost/cloudran-srs-ue/oai-nr-ue:zmq-w25 localhost/cloudran-srs-ue/mongo:6-frozen; do
+            kind load docker-image "$image" --name cloudran-srs-ue
+            expected="$(docker image inspect "$image" --format '{{.Id}}')"
+            actual="$(docker exec cloudran-srs-ue-control-plane crictl inspecti "$image" | python3 -c 'import json,sys; print(json.load(sys.stdin)["status"]["id"])')"
+            test "$expected" = "$actual"
+            printf '%s %s\n' "$image" "$actual" >> "$RUNNER_TEMP/oran-k8s-image-proof.txt"
+          done
+      - name: Load pinned fog image
+        if: matrix.profile == 'fran'
+        run: |
+          set -euo pipefail
+          pin=docker.io/library/python@sha256:2f17fc044b579bab302c2e8054d3a686e2cb9a83de48e70534b94cd8ebbe06a9
+          tag=localhost/cloudran-srs-ue/fog:python-pinned
+          docker pull "$pin"
+          docker tag "$pin" "$tag"
+          kind load docker-image "$tag" --name cloudran-srs-ue
+          expected="$(docker image inspect "$tag" --format '{{.Id}}')"
+          actual="$(docker exec cloudran-srs-ue-control-plane crictl inspecti "$tag" | python3 -c 'import json,sys; print(json.load(sys.stdin)["status"]["id"])')"
+          test "$expected" = "$actual"
+          printf '%s %s\n' "$pin" "$actual" >> "$RUNNER_TEMP/oran-k8s-image-proof.txt"
+      - name: Prepare TUN in disposable kind node
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test -c /dev/net/tun || sudo modprobe tun
+          docker exec cloudran-srs-ue-control-plane sh -ec 'mkdir -p /dev/net; test -c /dev/net/tun || mknod /dev/net/tun c 10 200; test -c /dev/net/tun'
+      - name: Qualify actual Kubernetes UE and user-plane
+        run: |
+          python3 -m py_compile scripts/experiments/srsran_profiles_kind_ue.py
+          python3 -u scripts/experiments/srsran_profiles_kind_ue.py
+      - name: Destroy disposable cluster
+        if: always()
+        run: |
+          if command -v kind >/dev/null; then kind delete cluster --name cloudran-srs-ue --kubeconfig "$KUBECONFIG"; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: srsran-profiles-kind-ue-${{ matrix.profile }}-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/srsran-profiles-kind-ue-receipt.json
+            ${{ runner.temp }}/oran-k8s-image-proof.txt
+          if-no-files-found: warn
+          retention-days: 14
