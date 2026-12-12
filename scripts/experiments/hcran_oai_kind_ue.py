@@ -95,8 +95,20 @@ def ue_diagnostics(peer):
         "fatal":r"fatal|segmentation fault|exiting execution",
     }
     try:
-        log=kub("logs",peer,"--tail=3000",timeout=20)
-        counts={k:len(re.findall(v,log,re.I)) for k,v in patterns.items()}
+        log=kub("logs",peer,timeout=45)
+        clean=re.sub(r"\x1b\[[0-9;]*m","",log)
+        counts={k:len(re.findall(v,clean,re.I)) for k,v in patterns.items()}
+        # OAI 2026.w13 assertions.h emits "In <function>() <file>:<line>".
+        # Emit only structured source coordinates and allowlisted error codes.
+        for match in re.finditer(r"(?m)^In ([A-Za-z_][A-Za-z0-9_]{0,100})\(\) (?:[^\r\n:]{0,300}/)?([A-Za-z0-9_.-]{1,100}\.(?:c|cpp|h|hpp)):(\d{1,6})\s*$",clean):
+            function,filename,line=match.groups()
+            print("UE_ASSERTION_LOCATION",peer,json.dumps({"function":function,"file":filename,"line":int(line)}),flush=True)
+        for match in re.finditer(r"Error in (pthread_(?:create|setname_np|getaffinity_np|setaffinity_np|attr_init|attr_setinheritsched|attr_setschedpolicy|attr_setschedparam)|cap_get_flag)\(\): ret:?\s*(-?\d{1,6}),?\s*errno:?\s*(-?\d{1,6})",clean):
+            function,ret,err=match.groups()
+            print("UE_THREAD_ERROR",peer,json.dumps({"function":function,"ret":int(ret),"errno":int(err)}),flush=True)
+        print("UE_SCHEDULING_LOG_COUNTS",peer,json.dumps({
+            "default_priority":clean.count("creating thread (no affinity, default priority)"),
+            "explicit_priority":len(re.findall(r"creating thread with affinity [0-9a-fA-F]+, priority \d+",clean))}),flush=True)
         print("UE_PROTOCOL_DIAGNOSTICS",peer,json.dumps(counts,sort_keys=True),flush=True)
         # Only emit assertion expression and source location, not arbitrary
         # log lines or authentication material.
