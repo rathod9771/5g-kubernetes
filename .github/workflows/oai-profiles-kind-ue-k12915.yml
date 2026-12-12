@@ -1,0 +1,100 @@
+name: Cloud-RAN vC-RAN Fog-RAN OAI exact Kubernetes v1.29.15 compatibility
+on:
+  push:
+    branches: [experiment/eight-ran-3gpp-20261211]
+    paths:
+      - .github/workflows/oai-profiles-kind-ue-k12915.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ue:
+    if: github.ref == 'refs/heads/experiment/eight-ran-3gpp-20261211'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - profile: cloudran
+            cluster: cloudran-ue
+            script: cloudran_oai_kind_ue.py
+            receipt: cloudran-ue-receipt.json
+          - profile: vcran
+            cluster: oai-profile-ue
+            script: oai_profiles_kind_ue.py
+            receipt: oai-profile-ue-receipt.json
+          - profile: fran
+            cluster: oai-profile-ue
+            script: oai_profiles_kind_ue.py
+            receipt: oai-profile-ue-receipt.json
+    env:
+      QUALIFICATION_PROFILE: ${{ matrix.profile }}
+      CLUSTER: ${{ matrix.cluster }}
+      QUALIFICATION_SCRIPT: ${{ matrix.script }}
+      RECEIPT: ${{ matrix.receipt }}
+      KUBECONFIG: /tmp/oai-k12915-kubeconfig
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 4080110a74bf6ba58804797c5b7216458e2f0a93
+          path: baseline
+          persist-credentials: false
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.21.0
+      - name: Prepare disposable Kubernetes and pinned inputs
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test -d /proc/net/sctp || sudo modprobe sctp
+          test -c /dev/net/tun || sudo modprobe tun
+          test -c /dev/net/tun
+          go install sigs.k8s.io/kind@v0.27.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          KIND="$(go env GOPATH)/bin/kind"
+          NODE_IMAGE=kindest/node:v1.29.15-eight-ran-ci
+          test "$(uname -m)" = x86_64
+          "$KIND" build node-image --type release --image "$NODE_IMAGE" v1.29.15
+          docker image inspect "$NODE_IMAGE" --format '{{.Id}}' > "$RUNNER_TEMP/k12915-node-proof.txt"
+          "$KIND" create cluster --name "$CLUSTER" --image "$NODE_IMAGE" --kubeconfig "$KUBECONFIG" --wait 180s
+          test "$(docker inspect "$CLUSTER-control-plane" --format '{{.Image}}')" = "$(cat "$RUNNER_TEMP/k12915-node-proof.txt")"
+          kubectl --context "kind-$CLUSTER" wait --for=condition=Ready node --all --timeout=180s
+          kubectl --context "kind-$CLUSTER" version -o json > "$RUNNER_TEMP/k12915-server-version.json"
+          kubectl --context "kind-$CLUSTER" get nodes -o json > "$RUNNER_TEMP/k12915-nodes.json"
+          python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert len(d["items"])==1 and all(n["status"]["nodeInfo"]["kubeletVersion"]=="v1.29.15" for n in d["items"])' "$RUNNER_TEMP/k12915-nodes.json"
+          test "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["serverVersion"]["gitVersion"])' "$RUNNER_TEMP/k12915-server-version.json")" = v1.29.15
+          echo EXACT_KUBERNETES_V1_29_15=PASS
+          # Hosted runner may already provide tcpdump. Avoid unrelated apt sources.
+          if ! command -v tcpdump >/dev/null; then
+            test -f /etc/apt/sources.list.d/ubuntu.sources
+            opts=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 -o APT::Update::Error-Mode=any)
+            sudo apt-get "${opts[@]}" update -qq
+            sudo DEBIAN_FRONTEND=noninteractive apt-get "${opts[@]}" install -y --no-install-recommends tcpdump
+          fi
+          tcpdump --version
+          python3 -m pip install --disable-pip-version-check PyYAML==6.0.2 pymongo==4.10.1
+          python3 -m py_compile "scripts/experiments/$QUALIFICATION_SCRIPT"
+      - name: Run live core, CU, DU and RFsim UE with packet evidence
+        run: |
+          set -euo pipefail
+          python3 -u "scripts/experiments/$QUALIFICATION_SCRIPT"
+          python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["kubernetes_version"]=="v1.29.15" and d["cleanup"] is True; print("EXACT_KUBERNETES_RUNTIME_RECEIPT=PASS")' "$RUNNER_TEMP/$RECEIPT"
+      - name: Destroy disposable cluster
+        if: always()
+        run: |
+          if command -v kind >/dev/null; then kind delete cluster --name "$CLUSTER" --kubeconfig "$KUBECONFIG"; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: oai-profiles-k12915-${{ matrix.profile }}-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/${{ matrix.receipt }}
+            ${{ runner.temp }}/k12915-node-proof.txt
+            ${{ runner.temp }}/k12915-server-version.json
+            ${{ runner.temp }}/k12915-nodes.json
+          if-no-files-found: warn
+          retention-days: 14
