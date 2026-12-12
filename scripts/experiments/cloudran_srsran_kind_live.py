@@ -123,20 +123,77 @@ ip link set ogstun up
     else:
         raise RuntimeError("Core NF processes not all ready")
     print("CORE_NF_PROCESSES=PASS (11)",flush=True)
-    for role,release in (("cu",CU),("du",DU)):
-        chart=ROOT/"helm/cran-srsran"/role
-        extra=["--set","validationRadio.enabled=true"] if role=="du" else []
-        renderer=ROOT/"scripts/experiments/cloudran_srsran_kind_log_renderer.py"
-        renderer.chmod(0o755)
-        helm("install",release,str(chart),"-f",str(chart/"values-cloudran.yaml"),
-             "--set","experimentalTransport=true",*extra,"--post-renderer",str(renderer),
-             "--set-string","image.reference="+tags["srs"],"--set-string","image.pullPolicy=Never","--wait","--timeout","150s")
-        kub("rollout","status","deployment/"+release,"--timeout=150s")
-        if role=="cu":
-            wait_log(CU,r"Rx PDU: NGSetupResponse")
-        else:
-            wait_log(CU,r"Rx PDU.*F1SetupRequest")
-            wait_log(CU,r"Tx PDU.*F1SetupResponse")
+    # Start the capture before CU deployment. Packet evidence is independent
+    # of file-sink buffering and logger format, as in the passing O-RAN gate.
+    node_pid=sh("docker","inspect","--format","{{.State.Pid}}",CLUSTER+"-control-plane").strip()
+    if not node_pid.isdecimal() or int(node_pid)<=1:
+        raise RuntimeError("Invalid kind PID")
+    node_ns=sh("sudo","-n","stat","-Lc","%i","/proc/"+node_pid+"/ns/net").strip()
+    host_ns=sh("sudo","-n","stat","-Lc","%i","/proc/1/ns/net").strip()
+    if not node_ns.isdecimal() or node_ns==host_ns:
+        raise RuntimeError("Capture namespace not isolated")
+    with tempfile.TemporaryDirectory(prefix="cloudran-srs-setup-") as private:
+        pcap=Path(private)/"setup.pcap"
+        err=Path(private)/"capture.stderr"
+        with pcap.open("wb") as stream,err.open("wb") as stderr:
+            capture=subprocess.Popen(["sudo","-n","timeout","--signal=INT","220s","nsenter","-t",node_pid,"-n",
+                "tcpdump","-i","any","-s","0","-U","-w","-","sctp port 38412 or sctp port 38472"],
+                stdout=stream,stderr=stderr)
+            try:
+                deadline=time.monotonic()+6
+                while time.monotonic()<deadline and b"listening on" not in err.read_bytes():
+                    if capture.poll() is not None:
+                        raise RuntimeError("Capture stopped before startup")
+                    time.sleep(.2)
+                if b"listening on" not in err.read_bytes():
+                    raise RuntimeError("Capture not ready")
+                for role,release in (("cu",CU),("du",DU)):
+                    chart=ROOT/"helm/cran-srsran"/role
+                    extra=["--set","validationRadio.enabled=true"] if role=="du" else []
+                    renderer=ROOT/"scripts/experiments/cloudran_srsran_kind_log_renderer.py"
+                    renderer.chmod(0o755)
+                    helm("install",release,str(chart),"-f",str(chart/"values-cloudran.yaml"),
+                         "--set","experimentalTransport=true",*extra,"--post-renderer",str(renderer),
+                         "--set-string","image.reference="+tags["srs"],"--set-string","image.pullPolicy=Never","--wait","--timeout","150s")
+                    kub("rollout","status","deployment/"+release,"--timeout=150s")
+                # Bounded stability observation, not an optimistic readiness check.
+                deadline=time.monotonic()+25
+                while time.monotonic()<deadline:
+                    if capture.poll() is not None:
+                        raise RuntimeError("Capture stopped during setup")
+                    data=json.loads(kub("get","pods","-o","json"))["items"]
+                    if len(data)!=4 or any(p["status"]["phase"]!="Running" or not p["status"].get("containerStatuses") or any(c["restartCount"] or "running" not in c["state"] for c in p["status"]["containerStatuses"]) for p in data):
+                        raise RuntimeError("Setup workload not continuously running")
+                    time.sleep(2)
+            finally:
+                # Signal only the isolated capture process group via timeout.
+                if capture.poll() is None:
+                    capture.send_signal(2)
+                    try:
+                        capture.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        capture.terminate()
+                        capture.wait(timeout=10)
+        if not 120<=pcap.stat().st_size<=8*1024*1024:
+            raise RuntimeError("Invalid setup capture size")
+        by_app={p["metadata"]["labels"].get("app"):p for p in json.loads(kub("get","pods","-o","json"))["items"]}
+        ips={app:by_app[app]["status"]["podIP"] for app in (CU,DU,"core")}
+        cu_service=json.loads(kub("get","svc",CU,"-o","json"))["spec"]["clusterIP"]
+        def frames(expr):
+            raw=sh("tshark","-n","-r",str(pcap),"-Y",expr,"-T","fields","-e","frame.number",timeout=45)
+            return sorted(set(map(int,raw.splitlines())))
+        setup={}
+        for proto,req,rsp,fail,client,server,svc in (
+                ("ngap","NGSetupRequest","NGSetupResponse","NGSetupFailure",ips[CU],ips["core"],amf),
+                ("f1ap","F1SetupRequest","F1SetupResponse","F1SetupFailure",ips[DU],ips[CU],cu_service)):
+            request=frames(f"{proto}.{req}_element && ip.src=={client} && (ip.dst=={server} || ip.dst=={svc})")
+            response=frames(f"{proto}.{rsp}_element && (ip.src=={server} || ip.src=={svc}) && ip.dst=={client}")
+            failure=frames(f"{proto}.{fail}_element && (ip.src=={server} || ip.src=={svc}) && ip.dst=={client}")
+            setup[proto]={"request":request,"response":response,"failure":failure}
+        print("WIRE_OBSERVATION="+json.dumps(setup),flush=True)
+        if any(not p["request"] or not p["response"] or p["failure"] or min(p["request"])>=min(p["response"]) for p in setup.values()):
+            raise RuntimeError("Missing ordered successful NGAP/F1AP wire evidence")
+        capture_sha=hashlib.sha256(pcap.read_bytes()).hexdigest()
     # Check established SCTP association tables and pod identity, not merely readiness.
     pods=json.loads(kub("get","pods","-o","json"))["items"]
     by_app={p["metadata"]["labels"].get("app"):p for p in pods}
@@ -171,7 +228,7 @@ ip link set ogstun up
         app=p["metadata"]["labels"].get("app")
         if app not in by_app or p["metadata"]["uid"]!=by_app[app]["metadata"]["uid"] or p["status"]["phase"]!="Running" or any(c["restartCount"] or "running" not in c["state"] for c in p["status"]["containerStatuses"]):
             raise RuntimeError("Workload did not remain continuously running")
-    evidence={"status":"CLOUDRAN_SRSRAN_KUBERNETES_NGAP_F1AP_PASS","socket_proof":sockets,"experimental_f1u_port":38472,"n3_port":2152,"transport_overlay":True,"source_image_scope":"pinned source equivalent CI build, not exact HP bytes","source_sha":os.getenv("GITHUB_SHA"),
+    evidence={"status":"CLOUDRAN_SRSRAN_KUBERNETES_NGAP_F1AP_PASS","socket_proof":sockets,"wire_setup":setup,"setup_pcap_sha256":capture_sha,"experimental_f1u_port":38472,"n3_port":2152,"transport_overlay":True,"source_image_scope":"pinned source equivalent CI build, not exact HP bytes","source_sha":os.getenv("GITHUB_SHA"),
               "kubernetes_version":json.loads(kub("version","-o","json"))["serverVersion"]["gitVersion"],
               "image_ids":ids,"core_nf_processes":11,"ngap_setup":True,"f1ap_setup":True,
               "sctp_peer_tables_sha256":hashlib.sha256((cu_assoc+du_assoc).encode()).hexdigest(),

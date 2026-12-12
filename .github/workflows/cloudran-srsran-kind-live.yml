@@ -41,6 +41,14 @@ jobs:
           go install sigs.k8s.io/kind@v0.27.0
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
           "$(go env GOPATH)/bin/kind" create cluster --name cloudran-srs-live --kubeconfig "$KUBECONFIG" --wait 120s
+          if ! command -v tcpdump >/dev/null || ! command -v tshark >/dev/null; then
+            test -f /etc/apt/sources.list.d/ubuntu.sources
+            opts=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 -o APT::Update::Error-Mode=any)
+            sudo apt-get "${opts[@]}" update -qq
+            sudo DEBIAN_FRONTEND=noninteractive apt-get "${opts[@]}" install -y --no-install-recommends tcpdump tshark
+          fi
+          tcpdump --version
+          tshark --version
           python3 -m pip install --disable-pip-version-check PyYAML==6.0.2
           python3 -m py_compile scripts/experiments/cloudran_srsran_kind_live.py
       - name: Run live core and canonical CU DU Helm charts

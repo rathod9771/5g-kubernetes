@@ -26,6 +26,7 @@ def main():
     if cfg["log"]["all_level"]!="warning":
         raise RuntimeError("Log level drift")
     cfg["log"]["all_level"]="info"
+    cfg["log"]["filename"]="stdout"
     cm["data"][role+".yml"]=yaml.safe_dump(cfg,sort_keys=False)
     ports=[p for p in svc["spec"]["ports"] if p["name"]=="f1u" and p["protocol"]=="UDP"]
     if len(ports)!=1 or (ports[0]["port"],ports[0]["targetPort"])!=(2152,2152):
