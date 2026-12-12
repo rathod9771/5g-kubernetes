@@ -13,7 +13,7 @@ import yaml
 import oran_k8s_oai_signaling as k
 from oran_oai_one_ue import align_core_session
 import oran_rc_ric_service as rp
-from oran_rc_wire_identity import CU, DU, preflight, complete_snapshot, unique_pair, resolve_field
+from oran_rc_wire_identity import preflight, complete_snapshot, unique_alias_pair, identity_query, resolve_field
 
 k.NS="oran-srsran-rc-live-ci"
 k.CU="localhost/oran-ci/srsran:25.04.0-11c9bbabb6"
@@ -181,8 +181,9 @@ exit 1
                 du_peer=k.pod_for("srsran-du")["status"]["podIP"]
                 cu_svc=json.loads(k.kub("get","svc","srsran-cu","-o","json"))["spec"]["clusterIP"]
                 peer_filter=f"((ip.src=={du_peer} && (ip.dst=={cu_peer} || ip.dst=={cu_svc})) || ((ip.src=={cu_peer} || ip.src=={cu_svc}) && ip.dst=={du_peer}))"
-                raw=k.sh("tshark","-n","-r",str(snapshot),"-d","sctp.port==38472,f1ap","-Y",f"{peer_filter} && {ids[CU]} && {ids[DU]}","-T","fields","-e",ids[CU],"-e",ids[DU])
-                ue_id,du_ue_id=unique_pair(raw)
+                expr,columns=identity_query(ids,peer_filter)
+                raw=k.sh("tshark","-n","-r",str(snapshot),"-d","sctp.port==38472,f1ap","-Y",expr,"-T","fields",*columns)
+                ue_id,du_ue_id=unique_alias_pair(raw,ids)
                 print("RC_F1AP_UE_IDENTITY="+json.dumps({"cu_ue_id":ue_id,"du_ue_id":du_ue_id,"cu_ip":cu_peer,"du_ip":du_peer,"decoder_fields":ids}),flush=True)
                 ping_proc=subprocess.Popen(["kubectl","--context",k.CTX,"-n",ns,"exec","deployment/srsran-du","-c","ue","--","ping","-I","oaitun_ue1","-c","48","-i","0.5","-W","2","10.45.0.1"],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
                 try:

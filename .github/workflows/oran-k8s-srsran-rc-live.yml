@@ -63,7 +63,7 @@ jobs:
           "$(go env GOPATH)/bin/kind" create cluster --name oran-ci --kubeconfig "$KUBECONFIG" --wait 120s
           kubectl --context kind-oran-ci get nodes
           python3 -m pip install --disable-pip-version-check PyYAML==6.0.2 pymongo==4.10.1
-      - name: Verify installed packet decoder before expensive source builds
+      - name: Verify installed F1AP aliases and E2AP control decoder before expensive source builds
         run: |
           sudo apt-get update -qq
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tshark
