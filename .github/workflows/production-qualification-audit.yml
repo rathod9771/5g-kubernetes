@@ -1,0 +1,39 @@
+name: Eight-RAN production qualification inventory audit
+on:
+  push:
+    branches: [experiment/eight-ran-3gpp-20261211]
+    paths:
+      - config/eight-ran-production-qualification.json
+      - scripts/experiments/production_qualification_audit.py
+      - tests/test_production_qualification_audit.py
+      - .github/workflows/production-qualification-audit.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    if: github.ref == 'refs/heads/experiment/eight-ran-3gpp-20261211'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test inventory integrity and fail-closed policy
+        run: python3 -m unittest discover -s tests -p test_production_qualification_audit.py
+      - name: Record release decision
+        run: |
+          set -euo pipefail
+          python3 scripts/experiments/production_qualification_audit.py --output "$RUNNER_TEMP/production-qualification-audit.json"
+          set +e
+          python3 scripts/experiments/production_qualification_audit.py --require-ready >/dev/null
+          rc=$?
+          set -e
+          test "$rc" -eq 2
+          echo "NO_GO_ENFORCEMENT=PASS (inventory audit only; no deployment authority)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: eight-ran-qualification-audit-${{ github.run_id }}
+          path: ${{ runner.temp }}/production-qualification-audit.json
+          if-no-files-found: error
+          retention-days: 14

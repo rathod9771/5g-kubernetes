@@ -18,3 +18,7 @@ The upstream Kubernetes release history lists v1.29 end of life 2025-02-28 (fina
 Historical pass is scoped to the exact test and run; no inference of untested functionality. A completed gate needs applicable case IDs, approved requirements and thresholds, immutable image and configuration identities, runtime evidence with hashes, and independent review for every applicable profile/site. Mark unsupported/blocked explicitly. Do not convert missing evidence to PASS. A green CI job on this branch is not production approval.
 
 References: https://kubernetes.io/releases/ ; https://kubernetes.io/docs/setup/production-environment/ ; https://ttcn-3.etsi.org/index.php/downloads/publicts/publicts-3gpp/143-3gpp-5g-ue-test-suites .
+
+## Automated inventory integrity audit
+
+Run `python3 scripts/experiments/production_qualification_audit.py` for a structured report, or add `--require-ready` to obtain exit code 2 while production authorization is absent. Exit code 1 indicates an invalid inventory. The dedicated audit CI verifies that denial remains enforced, including when all eight basic connectivity results are marked passing. It does not validate external evidence or automatically authorize deployment. This audit is not wired into existing production deployment entrypoints; promotion requires a separately reviewed evidence/signoff contract. All 16 requirements remain open until such review.
