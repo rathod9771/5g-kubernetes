@@ -1,0 +1,116 @@
+name: OAI three-profile ordered UE context establishment v1.36.8
+on:
+  push:
+    branches: [experiment/eight-ran-3gpp-20261211]
+    paths:
+      - .github/workflows/oai-context-k1368.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ue:
+    if: github.ref == 'refs/heads/experiment/eight-ran-3gpp-20261211'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - profile: cloudran
+            cluster: cloudran-ue
+            script: cloudran_oai_kind_ue.py
+            receipt: cloudran-ue-receipt.json
+          - profile: vcran
+            cluster: oai-profile-ue
+            script: oai_profiles_kind_ue.py
+            receipt: oai-profile-ue-receipt.json
+          - profile: fran
+            cluster: oai-profile-ue
+            script: oai_profiles_kind_ue.py
+            receipt: oai-profile-ue-receipt.json
+    env:
+      QUALIFY_UE_CONTEXT: '1'
+      QUALIFICATION_PROFILE: ${{ matrix.profile }}
+      CLUSTER: ${{ matrix.cluster }}
+      QUALIFICATION_SCRIPT: ${{ matrix.script }}
+      RECEIPT: ${{ matrix.receipt }}
+      KUBECONFIG: /tmp/oai-k1368-kubeconfig
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 4080110a74bf6ba58804797c5b7216458e2f0a93
+          path: baseline
+          persist-credentials: false
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.21.0
+      - name: Prepare disposable Kubernetes and pinned inputs
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test -d /proc/net/sctp || sudo modprobe sctp
+          test -c /dev/net/tun || sudo modprobe tun
+          test -c /dev/net/tun
+          go install sigs.k8s.io/kind@v0.33.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          KIND="$(go env GOPATH)/bin/kind"
+          NODE_IMAGE=kindest/node:v1.36.8-eight-ran-ci
+          test "$(uname -m)" = x86_64
+          "$KIND" build node-image --type release --image "$NODE_IMAGE" v1.36.8
+          docker image inspect "$NODE_IMAGE" --format '{{.Id}}' > "$RUNNER_TEMP/k1368-node-proof.txt"
+          "$KIND" create cluster --name "$CLUSTER" --image "$NODE_IMAGE" --kubeconfig "$KUBECONFIG" --wait 180s
+          test "$(docker inspect "$CLUSTER-control-plane" --format '{{.Image}}')" = "$(cat "$RUNNER_TEMP/k1368-node-proof.txt")"
+          kubectl --context "kind-$CLUSTER" wait --for=condition=Ready node --all --timeout=180s
+          kubectl --context "kind-$CLUSTER" version -o json > "$RUNNER_TEMP/k1368-server-version.json"
+          kubectl --context "kind-$CLUSTER" get nodes -o json > "$RUNNER_TEMP/k1368-nodes.json"
+          python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert len(d["items"])==1 and all(n["status"]["nodeInfo"]["kubeletVersion"]=="v1.36.8" for n in d["items"])' "$RUNNER_TEMP/k1368-nodes.json"
+          test "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["serverVersion"]["gitVersion"])' "$RUNNER_TEMP/k1368-server-version.json")" = v1.36.8
+          echo EXACT_KUBERNETES_V1_36_8=PASS
+          # Hosted runner may already provide tcpdump. Avoid unrelated apt sources.
+          if ! command -v tcpdump >/dev/null || ! command -v tshark >/dev/null; then
+            test -f /etc/apt/sources.list.d/ubuntu.sources
+            opts=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 -o APT::Update::Error-Mode=any)
+            sudo apt-get "${opts[@]}" update -qq
+            sudo DEBIAN_FRONTEND=noninteractive apt-get "${opts[@]}" install -y --no-install-recommends tcpdump tshark
+          fi
+          tcpdump --version
+          python3 -m pip install --disable-pip-version-check PyYAML==6.0.2 pymongo==4.10.1
+          python3 -m py_compile "scripts/experiments/$QUALIFICATION_SCRIPT"
+      - name: Run live core, CU, DU and RFsim UE with packet evidence
+        run: |
+          set -euo pipefail
+          python3 -u "scripts/experiments/$QUALIFICATION_SCRIPT"
+          python3 - <<'PY'
+          import hashlib,json,os
+          from pathlib import Path
+          p=Path(os.environ["RUNNER_TEMP"])/os.environ["RECEIPT"]
+          d=json.loads(p.read_text())
+          profile=os.environ["QUALIFICATION_PROFILE"]
+          expected={"cloudran":"CLOUDRAN_OAI_KUBERNETES_NAS_PDU_GTPU_PASS","vcran":"OAI_PROFILE_KUBERNETES_NAS_PDU_GTPU_PASS","fran":"OAI_PROFILE_KUBERNETES_NAS_PDU_GTPU_PASS","hcran":"HCRAN_OAI_KUBERNETES_DUAL_UE_GTPU_PASS"}[profile]
+          if d["status"]!=expected or d["kubernetes_version"]!="v1.36.8" or d["source_sha"]!=os.environ["GITHUB_SHA"] or d["cleanup"] is not True or d["container_restarts"]!=0 or (profile!="cloudran" and d["profile"]!=profile+"-oai"):
+              raise RuntimeError("Production-candidate runtime receipt mismatch")
+          if d.get("ue_context_wire",{}).get("status")!="ORDERED_UE_CONTEXT_ESTABLISHMENT_PASS":
+              raise RuntimeError("Missing ordered context setup proof")
+          proof={"status":"SUPPORTED_KUBERNETES_PROTOCOL_CANDIDATE_PASS","profile":profile+"-oai","kubernetes_version":d["kubernetes_version"],"source_sha":d["source_sha"],"runtime_receipt_sha256":hashlib.sha256(p.read_bytes()).hexdigest(),"production_decision":"NO_GO"}
+          (p.parent/"k1368-candidate-receipt.json").write_text(json.dumps(proof,indent=2)+"\n")
+          print(json.dumps(proof),flush=True)
+          PY
+      - name: Destroy disposable cluster
+        if: always()
+        run: |
+          if command -v kind >/dev/null; then kind delete cluster --name "$CLUSTER" --kubeconfig "$KUBECONFIG"; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: oai-context-k1368-${{ matrix.profile }}-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/${{ matrix.receipt }}
+            ${{ runner.temp }}/k1368-node-proof.txt
+            ${{ runner.temp }}/k1368-server-version.json
+            ${{ runner.temp }}/k1368-nodes.json
+            ${{ runner.temp }}/k1368-candidate-receipt.json
+          if-no-files-found: warn
+          retention-days: 14

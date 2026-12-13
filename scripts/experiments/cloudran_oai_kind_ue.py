@@ -11,6 +11,7 @@ import tempfile
 import time
 import yaml
 from cloudran_oai_one_ue import align_core_session
+from oai_context_capture import context_capture
 
 ROOT = Path(__file__).resolve().parents[2]
 CLUSTER = "cloudran-ue"
@@ -232,9 +233,14 @@ ip link set ogstun up
            resources={"requests":{"cpu":"500m","memory":"512Mi"},"limits":{"cpu":"2","memory":"3Gi"}},
            volumeMounts=[{"name":"ue-config","mountPath":"/run/ue","readOnly":True}])
     ue["spec"]["volumes"]=[{"name":"ue-config","secret":{"secretName":"ue-synthetic-config","defaultMode":256}}]
-    apply(ue)
-    wait_ue(fixture.REG)
-    wait_ue(fixture.PDU,120)
+    cu_service=json.loads(kub("get","svc",CU,"-o","json"))["spec"]["clusterIP"]
+    with context_capture(sh,CLUSTER,cu_ip,core_ip,amf,cu_service,{DU:du_ip}) as context_proof:
+        apply(ue)
+        wait_ue(fixture.REG)
+        wait_ue(fixture.PDU,120)
+        # Allow context response to be flushed to the private capture.
+        if os.getenv("QUALIFY_UE_CONTEXT")=="1":
+            time.sleep(2)
     tun=kub("exec","ue","--","ip","-o","-4","addr","show","dev","oaitun_ue1")
     found=re.findall(r"\binet (10\.45\.\d+\.\d+)/",tun)
     if len(found)!=1:
@@ -253,7 +259,7 @@ ip link set ogstun up
               "kubernetes_version":json.loads(kub("version","-o","json"))["serverVersion"]["gitVersion"],
               "image_ids":ids,"core_nf_processes":11,"ngap_setup":True,"f1ap_setup":True,
               "sctp_peer_tables_sha256":hashlib.sha256((cu_assoc+du_assoc).encode()).hexdigest(),
-              "ran_pods_running":2,"container_restarts":0,"ue_registration":True,"pdu_session":True,"ue_ipv4":found[0],"icmp":"6/6","data_plane":wire,
+              "ran_pods_running":2,"container_restarts":0,"ue_registration":True,"pdu_session":True,"ue_ipv4":found[0],"icmp":"6/6","data_plane":wire,"ue_context_wire":context_proof,
               "experimental_transport_overlay":True,"osm":"NOT_RUN","production_decision":"NO_GO"}
     kub("delete","pod","ue","--wait=true","--timeout=120s")
     kub("delete","secret","ue-synthetic-config")
