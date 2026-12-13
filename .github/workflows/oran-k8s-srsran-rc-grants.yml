@@ -167,6 +167,7 @@ jobs:
           path: |
             ${{ runner.temp }}/oran-k8s-srsran-rc-grants-receipt.json
             ${{ runner.temp }}/rc-grants-udp.json
+            ${{ runner.temp }}/rc-grants-recovery.json
             ${{ runner.temp }}/rc-grants-core.jsonl
             ${{ runner.temp }}/rc-grants-ue.jsonl
             ${{ runner.temp }}/rc-grants-core.stderr

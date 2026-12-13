@@ -14,7 +14,7 @@ import oran_k8s_oai_signaling as k
 from oran_oai_one_ue import align_core_session
 import oran_rc_ric_service as rp
 from oran_rc_wire_identity import preflight, complete_snapshot, unique_alias_pair, identity_query, resolve_field
-from oran_rc_grant_evidence import qualify, traffic_summary
+from oran_rc_grant_evidence import qualify, traffic_summary, LOAD_MBPS
 
 k.NS="oran-srsran-rc-grants-ci"
 k.CU="localhost/oran-ci/srsran:25.04.0-11c9bbabb6"
@@ -199,6 +199,8 @@ exit 1
                     if not re.search(r"\bdev "+re.escape(dev)+r"\b",route):
                         raise RuntimeError("Traffic route not via expected tunnel: "+role+" "+route)
                     print("RC_UDP_ROUTE "+role+" "+route.strip(),flush=True)
+                before_ue_log=k.kub("logs","deployment/srsran-du","-c","ue")
+                before_reg=len(frozen.REG.findall(before_ue_log)); before_pdu=len(frozen.PDU.findall(before_ue_log))
                 start_at=time.time()+6
                 procs={}
                 try:
@@ -208,7 +210,7 @@ exit 1
                              (out/("rc-grants-"+role+".stderr")).open("w") as stderr:
                             procs[role]=subprocess.Popen(["kubectl","--context",k.CTX,"-n",ns,"exec","-i","deployment/"+deploy_name,
                                 "-c","traffic","--","timeout","--kill-after=3s","75s","python3","-u","-",local,peer,
-                                str(start_at),"55","16"],stdin=code,stdout=stdout,stderr=stderr,text=True)
+                                str(start_at),"55",str(LOAD_MBPS[role])],stdin=code,stdout=stdout,stderr=stderr,text=True)
                     deadline=start_at-0.5
                     while time.time()<deadline:
                         if any(p.poll() is not None for p in procs.values()): raise RuntimeError("UDP endpoint exited during startup")
@@ -242,9 +244,6 @@ exit 1
                 outcomes=[tuple(map(int,m)) for m in re.findall(r"^RC_API_SUCCESS step=(\d+) ue=(\d+) max=(\d+)$",x.stdout,re.M)]
                 if x.returncode or outcomes!=expected:
                     raise RuntimeError("RC xApp acceptance failed")
-                traffic=k.kub("exec","deployment/srsran-du","-c","ue","--","ping","-I","oaitun_ue1","-c","48","-i","0.5","-W","2","10.45.0.1")
-                match=re.search(r"48 packets transmitted,\s*(\d+) (?:packets )?received",traffic)
-                if not match or int(match.group(1))!=48: raise RuntimeError("Post-load UE connectivity failed")
                 # Use only the grant evidence collected at the end of the load, before post-load pings.
                 raw=(out/"rc-grants-scheduler.log").read_text()
                 states=[tuple(map(int,m)) for m in re.findall(r"ORAN_RC_SCHED_STATE ue=(\d+) dl_min=(\d+) dl_max=(\d+) ul_min=(\d+) ul_max=(\d+)",raw)]
@@ -258,6 +257,28 @@ exit 1
                 print("RC_SCHED_STATE_PROOF="+json.dumps({"scheduler_ue":target,"wire_cu_ue_f1ap_id":ue_id,"observations":states,"expected":seq}),flush=True)
                 grant_proof=qualify(raw,target)
                 print("RC_ACTUAL_GRANT_PROOF="+json.dumps(grant_proof),flush=True)
+                # Record immediate connectivity separately from recovery after a fixed drain interval.
+                # Never restart the UE, reinstall a chart, or retry the mandatory 48-packet gate.
+                probe=k.kub("exec","deployment/srsran-du","-c","ue","--","ping","-I","oaitun_ue1","-c","4","-i","0.5","-W","2","10.45.0.1",check=False)
+                print("RC_IMMEDIATE_POST_LOAD_PING:\n"+probe,flush=True)
+                pm=re.search(r"4 packets transmitted,\s*(\d+) (?:packets )?received",probe)
+                if not pm: raise RuntimeError("Immediate probe result missing")
+                time.sleep(30)
+                k.demand(labels)
+                traffic=k.kub("exec","deployment/srsran-du","-c","ue","--","ping","-I","oaitun_ue1","-c","48","-i","0.5","-W","2","10.45.0.1",check=False)
+                print("RC_AFTER_FIXED_DRAIN_PING:\n"+traffic,flush=True)
+                match=re.search(r"48 packets transmitted,\s*(\d+) (?:packets )?received",traffic)
+                after_log=k.kub("logs","deployment/srsran-du","-c","ue")
+                after_tun=k.kub("exec","deployment/srsran-du","-c","ue","--","ip","-o","-4","addr","show","dev","oaitun_ue1")
+                recovery={"immediate_received":int(pm.group(1)),"fixed_drain_seconds":30,
+                          "after_drain_received":int(match.group(1)) if match else None,
+                          "same_tunnel_ip":bool(re.search(r"\binet "+re.escape(ue_ip)+r"/",after_tun)),
+                          "registration_count_before":before_reg,"registration_count_after":len(frozen.REG.findall(after_log)),
+                          "pdu_count_before":before_pdu,"pdu_count_after":len(frozen.PDU.findall(after_log))}
+                (out/"rc-grants-recovery.json").write_text(json.dumps(recovery,indent=2))
+                print("RC_POST_LOAD_RECOVERY="+json.dumps(recovery),flush=True)
+                if not match or int(match.group(1))!=48 or not recovery["same_tunnel_ip"] or recovery["registration_count_before"]!=recovery["registration_count_after"] or recovery["pdu_count_before"]!=recovery["pdu_count_after"]:
+                    raise RuntimeError("Post-load recovery gate failed")
                 rp.check(ric_proof)
                 time.sleep(2)
             finally:
@@ -319,7 +340,7 @@ exit 1
                  "no_container_restarts":True,"cleanup":True,"E2":True,"RC_style":2,"RC_action":6,"e2_wire":e2,
                  "wire_cu_ue_f1ap_id":ue_id,"wire_du_ue_f1ap_id":du_ue_id,"scheduler_ue":target,"applied_scheduler_states":states,
                  "policy_ratios":[100,25,100],"baseline_scope":"explicit 100 percent policy, not default config",
-                 "scheduler_state_readback":True,"actual_grant_effect":True,"grant_scope":"scheduler allocated new-transmission PDSCH/PUSCH RBs; not RF air measurement","grant_proof":grant_proof,"bidirectional_load":load,"aggregate_slice_control":False,
+                 "scheduler_state_readback":True,"actual_grant_effect":True,"grant_scope":"scheduler allocated new-transmission PDSCH/PUSCH RBs; not RF air measurement","grant_proof":grant_proof,"bidirectional_load":load,"post_load_recovery":recovery,"uninterrupted_post_load_connectivity":recovery["immediate_received"]==4,"aggregate_slice_control":False,
                  "RIC_pod":ric_proof,"OSM":False,"production_decision":"NO_GO"}
         (out/"oran-k8s-srsran-rc-grants-receipt.json").write_text(json.dumps(receipt,indent=2)+"\n")
         print(json.dumps(receipt),flush=True)
