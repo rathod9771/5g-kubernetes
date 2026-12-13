@@ -1,0 +1,151 @@
+{
+  "schema_version": 1,
+  "as_of": "2026-12-13",
+  "scope": "Eight RAN research profiles; no formal certification asserted",
+  "profiles": [
+    "cloudran-oai",
+    "cloudran-srsran",
+    "vcran-oai",
+    "vcran-srsran",
+    "fran-oai",
+    "fran-srsran",
+    "hcran-oai",
+    "hcran-srsran"
+  ],
+  "required": [
+    {
+      "id": "release_scope",
+      "category": "protocol",
+      "reference": "TS 38.300/38.401; TS 38.523-2",
+      "acceptance": "Select release and applicable implementation features; map exact specification versions and case IDs.",
+      "status": "OPEN"
+    },
+    {
+      "id": "ngap_f1ap",
+      "category": "protocol",
+      "reference": "TS 38.413/38.473",
+      "acceptance": "Setup, context setup/modification/release and unsuccessful outcomes, correlated decoded evidence.",
+      "status": "OPEN"
+    },
+    {
+      "id": "rrc_nas_session",
+      "category": "protocol",
+      "reference": "TS 38.331/24.501/23.502",
+      "acceptance": "RRC/NAS/PDU establishment, modification/release, deregistration and recovery; exact applicable cases.",
+      "status": "OPEN"
+    },
+    {
+      "id": "gtpu_qos",
+      "category": "protocol",
+      "reference": "TS 29.281/38.425/23.501",
+      "acceptance": "Per-session tunnel lifecycle, QoS flow/DRB mapping and bidirectional forwarding.",
+      "status": "OPEN"
+    },
+    {
+      "id": "security",
+      "category": "protocol",
+      "reference": "TS 33.501",
+      "acceptance": "Authentication, negotiated integrity/ciphering, rejection and security context evidence; no assertion bypass.",
+      "status": "OPEN"
+    },
+    {
+      "id": "mobility",
+      "category": "protocol",
+      "reference": "TS 38.331/38.473/23.502",
+      "acceptance": "Applicable mobility and re-establishment procedures, target cell, session continuity and interruption.",
+      "status": "OPEN"
+    },
+    {
+      "id": "rf_rrm",
+      "category": "formal",
+      "reference": "TS 38.141/38.521/38.533",
+      "acceptance": "Applicable conducted/radiated RF and RRM tests on calibrated equipment; not simulation.",
+      "status": "OPEN"
+    },
+    {
+      "id": "formal_protocol",
+      "category": "formal",
+      "reference": "TS 38.523-1/-2/-3",
+      "acceptance": "Applicable standardized UE protocol cases and independent lab evidence; formal scope and scheme eligibility.",
+      "status": "OPEN"
+    },
+    {
+      "id": "supported_kubernetes",
+      "category": "production",
+      "reference": "Kubernetes supported releases",
+      "acceptance": "All eight profiles on maintained target version; node and API identity plus runtime receipt.",
+      "status": "OPEN"
+    },
+    {
+      "id": "canonical_images",
+      "category": "production",
+      "reference": "Engineering",
+      "acceptance": "Exact deployed image manifest/config identities and SBOM/vulnerability review; eliminate or approve test overlays.",
+      "status": "OPEN"
+    },
+    {
+      "id": "runtime_osm",
+      "category": "production",
+      "reference": "Engineering",
+      "acceptance": "Actual staging OSM instantiate, upgrade, rollback and terminate with recovered service.",
+      "status": "OPEN"
+    },
+    {
+      "id": "resilience",
+      "category": "production",
+      "reference": "TS 32.541; engineering",
+      "acceptance": "Controlled fault/recovery trials with causality, measured recovery, data integrity and rollback; no autonomous changes before approval.",
+      "status": "OPEN"
+    },
+    {
+      "id": "performance",
+      "category": "production",
+      "reference": "TS 28.552; engineering",
+      "acceptance": "Agreed capacity/latency/loss and soak thresholds, repeated measurements; no arbitrary production SLO.",
+      "status": "OPEN"
+    },
+    {
+      "id": "platform_security",
+      "category": "production",
+      "reference": "Engineering",
+      "acceptance": "RBAC, workload least privilege, network isolation, secret protection, supply-chain and security review.",
+      "status": "OPEN"
+    },
+    {
+      "id": "availability_backup",
+      "category": "production",
+      "reference": "Engineering",
+      "acceptance": "Defined availability target, redundancy and witnessed backup/restore; node failure and storage recovery.",
+      "status": "OPEN"
+    },
+    {
+      "id": "site_acceptance",
+      "category": "production",
+      "reference": "Engineering",
+      "acceptance": "Actual HP/Dell or representative staging acceptance; approved change, capacity, monitoring and operator signoff.",
+      "status": "OPEN"
+    }
+  ],
+  "historical": {
+    "native": "8/8 bounded native",
+    "helm_lifecycle": "20/20 zero replica",
+    "live_k1322": "7/8; H-CRAN OAI unresolved",
+    "reported_k12915": "6/8; both H-CRAN unresolved",
+    "run_ids": [
+      48964600340,
+      48965962968,
+      48961010256,
+      48944768349
+    ],
+    "note": "Historical runs are not production evidence. Kubernetes upstream lists v1.29.14 as final 1.29 patch; reported v1.29.15 provenance must be independently resolved. Both 1.29 and 1.32 are EOL."
+  },
+  "candidate": "v1.36.8",
+  "sources": [
+    "https://kubernetes.io/releases/",
+    "https://kubernetes.io/docs/setup/production-environment/",
+    "https://ttcn-3.etsi.org/index.php/downloads/publicts/publicts-3gpp/143-3gpp-5g-ue-test-suites",
+    "https://portal.3gpp.org/desktopmodules/Specifications/SpecificationDetails.aspx?specificationId=3367"
+  ],
+  "release_decision": "NO_GO",
+  "formal_certification": "NOT_ESTABLISHED"
+}
