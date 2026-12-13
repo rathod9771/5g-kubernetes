@@ -97,6 +97,36 @@ def timeout_diagnostics(release,fixture):
     except Exception:
         print("HCRAN_TIMEOUT_SOCKET_OBSERVER_UNAVAILABLE",release,flush=True)
 
+def timeout_wire_diagnostics(pcap,release,started):
+    """Decode only message-type counts, never export raw captures or NAS data."""
+    if not pcap.is_file() or not 24<pcap.stat().st_size<=32*1024*1024:
+        print("HCRAN_TIMEOUT_WIRE_CAPTURE_UNAVAILABLE",flush=True)
+        return
+    cu=k.pod_for(CU_LABEL)["status"]["podIP"]
+    du=k.pod_for(release)["status"]["podIP"]
+    core=k.pod_for("qualification-core")["status"]["podIP"]
+    service=json.loads(k.kub("get","svc",CU_LABEL,"-o","json"))["spec"]["clusterIP"]
+    amf=json.loads(k.kub("get","svc","amf-ngap-stable","-o","json"))["spec"]["clusterIP"]
+    catalog=k.sh("tshark","-G","fields",timeout=40)
+    names={row.split("\t")[2] for row in catalog.splitlines() if row.startswith("F\t") and len(row.split("\t"))>2}
+    f1=f"ip.addr=={du} && (ip.addr=={cu} || ip.addr=={service})"
+    n2=f"ip.addr=={cu} && (ip.addr=={core} || ip.addr=={amf})"
+    proof={"scope":"F1 filtered to failing DU; N2 aggregate CU/core after DU launch, not UE-correlated","counts":{}}
+    for proto,scope,fields in (
+        ("f1ap",f1,("InitialULRRCMessageTransfer","ULRRCMessageTransfer","DLRRCMessageTransfer","UEContextSetupRequest","UEContextSetupResponse","UEContextSetupFailure","UEContextReleaseCommand","UEContextReleaseComplete")),
+        ("ngap",n2,("InitialUEMessage","UplinkNASTransport","DownlinkNASTransport","InitialContextSetupRequest","InitialContextSetupResponse","InitialContextSetupFailure","UEContextReleaseCommand","UEContextReleaseComplete","PDUSessionResourceSetupRequest","PDUSessionResourceSetupResponse"))):
+        for field in fields:
+            name=f"{proto}.{field}_element"
+            if name not in names:
+                proof["counts"][name]="DECODER_FIELD_UNAVAILABLE"
+                continue
+            try:
+                raw=k.sh("tshark","-n","-r",str(pcap),"-Y",f"({scope}) && frame.time_epoch >= {started:.6f} && {name}","-T","fields","-e","frame.number",timeout=25)
+                proof["counts"][name]=len(set(raw.splitlines()))
+            except Exception:
+                proof["counts"][name]="DECODE_FAILED"
+    print("HCRAN_TIMEOUT_WIRE",json.dumps(proof,sort_keys=True),flush=True)
+
 def main():
     if os.getenv("GITHUB_ACTIONS")!="true" or os.getenv("RUNNER_ENVIRONMENT")!="github-hosted":
         raise RuntimeError("Disposable GitHub-hosted runner only")
@@ -110,6 +140,8 @@ def main():
     out=Path(os.environ["RUNNER_TEMP"])
     pcap=out/"hcran-srsran-kind-ue.pcap"
     capture=None
+    failed_peer=None
+    peer_started=None
     private=tempfile.TemporaryDirectory(prefix="oran-k8s-core-")
     config=Path(private.name)
     try:
@@ -205,6 +237,7 @@ exit 1
                     conf+='zmq = ({ tx_channels = ("tcp://127.0.0.1:2001"); rx_channels = ("tcp://127.0.0.1:2000"); });\n'
                     conf+='r = '+str(rb)+'; numerology = 1; band = 78; C = 3489420000L; ue-scan-carrier = 1; E = '+str(fs)+'; uecap_file = "/input/uecap.xml";\n'
                     secret("qualification-ue-"+peer,{"ue.conf":conf,"uecap.xml":capfile.read_text()})
+                    peer_started=time.time()
                     install(release,"du","values-hcran-"+peer+".yaml",k.DU)
                     deadline=time.monotonic()+180
                     while time.monotonic()<deadline:
@@ -214,6 +247,7 @@ exit 1
                             break
                         time.sleep(2)
                     else:
+                        failed_peer=release
                         timeout_diagnostics(release,frozen)
                         raise RuntimeError("ZMQ UE NAS/PDU timeout "+peer)
                     tun=k.kub("exec","deployment/"+release,"-c","ue","--","ip","-o","-4","addr","show","dev","oaitun_ue1")
@@ -302,6 +336,11 @@ exit 1
         (out/"hcran-srsran-kind-ue-receipt.json").write_text(json.dumps(receipt,indent=2)+"\n")
         print(json.dumps(receipt),flush=True)
     except Exception:
+        if failed_peer is not None and peer_started is not None:
+            try:
+                timeout_wire_diagnostics(pcap,failed_peer,peer_started)
+            except Exception:
+                print("HCRAN_TIMEOUT_WIRE_OBSERVER_UNAVAILABLE",flush=True)
         # Do not expose raw subscriber-bearing logs or packet captures.
         print(k.kub("get","pods,svc,endpoints","-o","wide",check=False),flush=True)
         print(k.kub("get","events","--sort-by=.lastTimestamp",check=False),flush=True)

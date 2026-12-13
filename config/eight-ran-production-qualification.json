@@ -129,13 +129,18 @@
   "historical": {
     "native": "8/8 bounded native",
     "helm_lifecycle": "20/20 zero replica",
-    "live_k1322": "7/8; H-CRAN OAI unresolved",
-    "reported_k12915": "6/8; both H-CRAN unresolved",
+    "live_k1322": "7/8; H-CRAN OAI unresolved; H-CRAN srsRAN readiness retry passed",
+    "reported_k12915": "7/8; H-CRAN OAI not qualified; reported version provenance unresolved",
     "run_ids": [
       48964600340,
       48965962968,
       48961010256,
-      48944768349
+      48944768349,
+      49083705838,
+      49083705835,
+      49085116747,
+      49085116992,
+      49085116416
     ],
     "note": "Historical runs are not production evidence. Kubernetes upstream lists v1.29.14 as final 1.29 patch; reported v1.29.15 provenance must be independently resolved. Both 1.29 and 1.32 are EOL."
   },
@@ -147,5 +152,25 @@
     "https://portal.3gpp.org/desktopmodules/Specifications/SpecificationDetails.aspx?specificationId=3367"
   ],
   "release_decision": "NO_GO",
-  "formal_certification": "NOT_ESTABLISHED"
+  "formal_certification": "NOT_ESTABLISHED",
+  "candidate_results": {
+    "version": "v1.36.8",
+    "scope": "isolated simulator CI; not site or formal conformance acceptance",
+    "passed": [
+      "cloudran-oai",
+      "cloudran-srsran",
+      "vcran-oai",
+      "vcran-srsran",
+      "fran-oai",
+      "fran-srsran"
+    ],
+    "failed": {
+      "hcran-oai": "pthread_setname_np return 2, exit 139",
+      "hcran-srsran": "small UE NAS/PDU timeout after RRC/registration request indicators; ZMQ and SCTP established"
+    },
+    "runs": [
+      49085116747,
+      49085116992
+    ]
+  }
 }
