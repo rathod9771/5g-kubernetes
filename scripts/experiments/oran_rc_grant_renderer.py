@@ -38,7 +38,7 @@ def main():
             "command":["/bin/sh","-ec","sleep 8; exec /opt/oai-nr-ue/bin/nr-uesoftmodem -O /input/ue.conf"],
             "securityContext":{"privileged":True,"runAsUser":0},
             "volumeMounts":[{"name":"ue-input","mountPath":"/input","readOnly":True},{"name":"tun","mountPath":"/dev/net/tun"}]})
-        pod["containers"].append({"name":"traffic","image":"localhost/oran-ci/iperf3:ubuntu24","imagePullPolicy":"Never",
+        pod["containers"].append({"name":"traffic","image":"localhost/oran-ci/rc-udp:ubuntu24","imagePullPolicy":"Never",
             "command":["/bin/sh","-ec","exec sleep infinity"],"securityContext":{"allowPrivilegeEscalation":False,"capabilities":{"drop":["ALL"]}}})
         pod["volumes"].extend([{"name":"ue-input","secret":{"secretName":"qualification-ue"}},
                                {"name":"tun","hostPath":{"path":"/dev/net/tun","type":"CharDevice"}}])

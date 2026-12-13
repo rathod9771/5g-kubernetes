@@ -31,8 +31,8 @@ def deploy(name,image,command,*,env=(),volumes=(),mounts=(),privileged=False,res
     if privileged: container["securityContext"]={"privileged":True,"runAsUser":0}
     containers=[container]
     if name=="qualification-core":
-        containers.append({"name":"traffic","image":"localhost/oran-ci/iperf3:ubuntu24","imagePullPolicy":"Never",
-            "command":["/bin/sh","-ec","for i in $(seq 1 60); do ip -4 addr show ogstun 2>/dev/null | grep -q 10.45.0.1 && exec iperf3 -s -B 10.45.0.1; sleep 1; done; exit 1"],
+        containers.append({"name":"traffic","image":"localhost/oran-ci/rc-udp:ubuntu24","imagePullPolicy":"Never",
+            "command":["/bin/sh","-ec","exec sleep infinity"],
             "securityContext":{"allowPrivilegeEscalation":False,"capabilities":{"drop":["ALL"]}}})
     if resources: container["resources"]=resources
     k.apply({"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":name},
@@ -192,26 +192,51 @@ exit 1
                 ue_id,du_ue_id=unique_alias_pair(raw,ids)
                 print("RC_F1AP_UE_IDENTITY="+json.dumps({"cu_ue_id":ue_id,"du_ue_id":du_ue_id,"cu_ip":cu_peer,"du_ip":du_peer,"decoder_fields":ids}),flush=True)
                 ue_ip=re.search(r"\binet (10\.45\.\d+\.\d+)/",tun).group(1)
-                # Both traffic endpoints are in the core/UE network namespaces;
-                # 40-second TCP bidirectional stream, confined to the synthetic UE.
-                traffic_proc=subprocess.Popen(["kubectl","--context",k.CTX,"-n",ns,"exec","deployment/srsran-du","-c","traffic","--",
-                    "iperf3","-c","10.45.0.1","-B",ue_ip,"--bidir","-t","40","-P","2","-J"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+                endpoints={"core":("qualification-core","10.45.0.1",ue_ip,"ogstun"),
+                           "ue":("srsran-du",ue_ip,"10.45.0.1","oaitun_ue1")}
+                for role,(deploy_name,local,peer,dev) in endpoints.items():
+                    route=k.kub("exec","deployment/"+deploy_name,"-c","traffic","--","ip","route","get",peer,"from",local)
+                    if not re.search(r"\bdev "+re.escape(dev)+r"\b",route):
+                        raise RuntimeError("Traffic route not via expected tunnel: "+role+" "+route)
+                    print("RC_UDP_ROUTE "+role+" "+route.strip(),flush=True)
+                start_at=time.time()+6
+                procs={}
                 try:
-                    time.sleep(3)
-                    if traffic_proc.poll() is not None:
-                        raise RuntimeError("Bidirectional demand exited before control: "+str(traffic_proc.communicate()))
+                    for role,(deploy_name,local,peer,_) in endpoints.items():
+                        with (k.ROOT/"scripts/experiments/oran_rc_udp_load.py").open("r") as code, \
+                             (out/("rc-grants-"+role+".jsonl")).open("w") as stdout, \
+                             (out/("rc-grants-"+role+".stderr")).open("w") as stderr:
+                            procs[role]=subprocess.Popen(["kubectl","--context",k.CTX,"-n",ns,"exec","-i","deployment/"+deploy_name,
+                                "-c","traffic","--","timeout","--kill-after=3s","75s","python3","-u","-",local,peer,
+                                str(start_at),"55","16"],stdin=code,stdout=stdout,stderr=stderr,text=True)
+                    deadline=start_at-0.5
+                    while time.time()<deadline:
+                        if any(p.poll() is not None for p in procs.values()): raise RuntimeError("UDP endpoint exited during startup")
+                        if all('"event": "ready"' in (out/("rc-grants-"+r+".jsonl")).read_text() for r in procs): break
+                        time.sleep(0.15)
+                    else: raise RuntimeError("UDP endpoint readiness timeout")
+                    time.sleep(max(0,start_at+3-time.time()))
+                    control_start=time.time()
                     x=rp.monitor(ric_ip,ric_proof,ue_id)
-                    if traffic_proc.poll() is not None:
-                        raise RuntimeError("Bidirectional traffic ended before RC xApp completion")
-                    result,err=traffic_proc.communicate(timeout=50)
-                    if traffic_proc.returncode:
-                        raise RuntimeError("iperf3 failed: "+err[-2000:])
-                    (out/"rc-grants-iperf.json").write_text(result)
-                    load=traffic_summary(json.loads(result))
+                    control_end=time.time()
+                    print(x.stdout,flush=True)
+                    if any(p.poll() is not None for p in procs.values()): raise RuntimeError("UDP traffic exited before RC xApp completed")
+                    data={}
+                    for role,p in procs.items():
+                        if p.wait(timeout=max(5,start_at+70-time.time())):
+                            raise RuntimeError("UDP endpoint failed "+role+" "+(out/("rc-grants-"+role+".stderr")).read_text()[-2000:])
+                        lines=(out/("rc-grants-"+role+".jsonl")).read_text().splitlines()
+                        data[role]=json.loads(lines[-1])
+                    (out/"rc-grants-udp.json").write_text(json.dumps(data,indent=2))
+                    load=traffic_summary(data,control_start,control_end)
                     print("RC_BIDIRECTIONAL_DEMAND="+json.dumps(load),flush=True)
                 finally:
-                    if traffic_proc.poll() is None:
-                        traffic_proc.kill(); traffic_proc.communicate(timeout=8)
+                    for p in procs.values():
+                        if p.poll() is None:
+                            p.kill(); p.wait(timeout=8)
+                    # Preserve the filtered scheduler log even if traffic or xApp fails.
+                    raw=k.kub("exec","deployment/srsran-du","-c","du","--","grep","-E","ORAN_RC_(SCHED_STATE|NEW_GRANT)","/tmp/du.log",check=False)
+                    (out/"rc-grants-scheduler.log").write_text(raw)
                 print(x.stdout,flush=True)
                 expected=[(1,ue_id,100),(2,ue_id,25),(3,ue_id,100)]
                 outcomes=[tuple(map(int,m)) for m in re.findall(r"^RC_API_SUCCESS step=(\d+) ue=(\d+) max=(\d+)$",x.stdout,re.M)]
@@ -220,8 +245,8 @@ exit 1
                 traffic=k.kub("exec","deployment/srsran-du","-c","ue","--","ping","-I","oaitun_ue1","-c","48","-i","0.5","-W","2","10.45.0.1")
                 match=re.search(r"48 packets transmitted,\s*(\d+) (?:packets )?received",traffic)
                 if not match or int(match.group(1))!=48: raise RuntimeError("Post-load UE connectivity failed")
-                raw=k.kub("exec","deployment/srsran-du","-c","du","--","grep","-E","ORAN_RC_(SCHED_STATE|NEW_GRANT)","/tmp/du.log")
-                (out/"rc-grants-scheduler.log").write_text(raw)
+                # Use only the grant evidence collected at the end of the load, before post-load pings.
+                raw=(out/"rc-grants-scheduler.log").read_text()
                 states=[tuple(map(int,m)) for m in re.findall(r"ORAN_RC_SCHED_STATE ue=(\d+) dl_min=(\d+) dl_max=(\d+) ul_min=(\d+) ul_max=(\d+)",raw)]
                 # n78 20 MHz 30kHz -> 51 PRBs, floor(25% * 51)=12.
                 seq=[(0,51,0,51),(0,12,0,12),(0,51,0,51)]

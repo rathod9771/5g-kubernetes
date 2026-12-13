@@ -6,6 +6,7 @@ on:
       - .github/workflows/oran-k8s-srsran-rc-grants.yml
       - scripts/experiments/oran_rc_grant_runtime_overlay.py
       - scripts/experiments/oran_rc_grant_evidence.py
+      - scripts/experiments/oran_rc_udp_load.py
       - scripts/experiments/oran_rc_grant_srsran_build.sh
       - scripts/experiments/oran_rc_grant_xapp.c
       - scripts/experiments/oran_rc_grant_renderer.py
@@ -49,6 +50,7 @@ jobs:
           bash -n scripts/experiments/oran_rc_ric_image.sh
           bash -n scripts/experiments/oran_rc_grant_srsran_build.sh
           python3 scripts/experiments/oran_rc_grant_evidence.py
+          python3 scripts/experiments/oran_rc_udp_load.py --self-test
           python3 -m py_compile scripts/experiments/oran_rc_grant_runtime_overlay.py scripts/experiments/oran_rc_grant_renderer.py
           python3 scripts/experiments/oran_rc_wire_identity.py self-test
           python3 -m py_compile scripts/experiments/oran_rc_scheduler_runtime_overlay.py scripts/experiments/oran_rc_srsran_renderer.py scripts/experiments/oran_rc_ric_service.py
@@ -143,13 +145,13 @@ jobs:
           docker pull ubuntu:24.04
           BASE="$(docker image inspect ubuntu:24.04 --format '{{index .RepoDigests 0}}')"
           test -n "$BASE"
-          printf 'FROM %s\nRUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends iperf3 iproute2 && rm -rf /var/lib/apt/lists/*\n' "$BASE" | docker build -t localhost/oran-ci/iperf3:ubuntu24 -
-          docker run --rm --network none localhost/oran-ci/iperf3:ubuntu24 iperf3 --version
-          kind load docker-image localhost/oran-ci/iperf3:ubuntu24 --name oran-ci
-          expected="$(docker image inspect localhost/oran-ci/iperf3:ubuntu24 --format '{{.Id}}')"
-          actual="$(docker exec oran-ci-control-plane crictl inspecti localhost/oran-ci/iperf3:ubuntu24 | python3 -c 'import json,sys; print(json.load(sys.stdin)["status"]["id"])')"
+          printf 'FROM %s\nRUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3 iproute2 && rm -rf /var/lib/apt/lists/*\n' "$BASE" | docker build -t localhost/oran-ci/rc-udp:ubuntu24 -
+          docker run --rm --network none localhost/oran-ci/rc-udp:ubuntu24 python3 --version
+          kind load docker-image localhost/oran-ci/rc-udp:ubuntu24 --name oran-ci
+          expected="$(docker image inspect localhost/oran-ci/rc-udp:ubuntu24 --format '{{.Id}}')"
+          actual="$(docker exec oran-ci-control-plane crictl inspecti localhost/oran-ci/rc-udp:ubuntu24 | python3 -c 'import json,sys; print(json.load(sys.stdin)["status"]["id"])')"
           test "$expected" = "$actual"
-          printf 'localhost/oran-ci/iperf3:ubuntu24 %s\n' "$actual" >> "$RUNNER_TEMP/oran-k8s-image-proof.txt"
+          printf 'localhost/oran-ci/rc-udp:ubuntu24 %s\n' "$actual" >> "$RUNNER_TEMP/oran-k8s-image-proof.txt"
       - name: Qualify actual new-transmission scheduler grants during bidirectional load
         run: |
           python3 -m py_compile scripts/experiments/oran_k8s_srsran_rc_grants.py
@@ -164,7 +166,11 @@ jobs:
           name: oran-k8s-srsran-rc-grants-${{ github.run_id }}
           path: |
             ${{ runner.temp }}/oran-k8s-srsran-rc-grants-receipt.json
-            ${{ runner.temp }}/rc-grants-iperf.json
+            ${{ runner.temp }}/rc-grants-udp.json
+            ${{ runner.temp }}/rc-grants-core.jsonl
+            ${{ runner.temp }}/rc-grants-ue.jsonl
+            ${{ runner.temp }}/rc-grants-core.stderr
+            ${{ runner.temp }}/rc-grants-ue.stderr
             ${{ runner.temp }}/rc-grants-scheduler.log
             ${{ runner.temp }}/oran-k8s-image-proof.txt
             ${{ runner.temp }}/oran-ue-evidence/source-pins.txt
