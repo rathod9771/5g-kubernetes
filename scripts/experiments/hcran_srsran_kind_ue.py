@@ -126,6 +126,37 @@ def timeout_wire_diagnostics(pcap,release,started):
             except Exception:
                 proof["counts"][name]="DECODE_FAILED"
     print("HCRAN_TIMEOUT_WIRE",json.dumps(proof,sort_keys=True),flush=True)
+    # Only decoded temporary context IDs, message names, and enumerated causes.
+    # Never print NAS payloads, permanent subscriber IDs or authentication data.
+    fields=("ngap.RAN_UE_NGAP_ID","ngap.AMF_UE_NGAP_ID","ngap.radioNetwork",
+            "ngap.transport","ngap.nas","ngap.protocol","ngap.misc")
+    available=[field for field in fields if field in names]
+    records=[]
+    for procedure in ("InitialUEMessage","InitialContextSetupRequest","InitialContextSetupFailure",
+                      "InitialContextSetupResponse","UEContextReleaseRequest","UEContextReleaseCommand",
+                      "UEContextReleaseComplete"):
+        element="ngap."+procedure+"_element"
+        if element not in names:
+            continue
+        args=["tshark","-n","-r",str(pcap),"-Y",
+              f"({n2}) && frame.time_epoch >= {started:.6f} && {element}",
+              "-T","fields","-E","occurrence=f","-e","frame.number"]
+        for field in available:
+            args.extend(("-e",field))
+        try:
+            for line in k.sh(*args,timeout=25).splitlines()[:64]:
+                parts=line.split("\t")
+                if len(parts)!=len(available)+1 or not parts[0].isdigit():
+                    continue
+                row={"frame":int(parts[0]),"procedure":procedure}
+                for field,value in zip(available,parts[1:]):
+                    if re.fullmatch(r"[0-9]{1,16}",value):
+                        row[field]=int(value)
+                records.append(row)
+        except Exception:
+            print("HCRAN_NGAP_CAUSE_DECODE_UNAVAILABLE",procedure,flush=True)
+    records.sort(key=lambda row:row["frame"])
+    print("HCRAN_NGAP_CONTEXT_CAUSES",json.dumps({"scope":"N2 temporary context IDs only; no automatic F1-to-NGAP UE mapping","available_fields":available,"records":records}),flush=True)
 
 def main():
     if os.getenv("GITHUB_ACTIONS")!="true" or os.getenv("RUNNER_ENVIRONMENT")!="github-hosted":

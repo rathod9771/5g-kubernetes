@@ -37,8 +37,8 @@ def main():
             if cell.get("prach",{}).get("prach_frequency_start") is not None:
                 raise RuntimeError("Small PRACH placement must be automatic")
         cfg["ru_sdr"].update(tx_gain=-12,rx_gain=0,srate=srate)
-    # Match the native passing experiment diagnostic level; no radio changes.
-    cfg["log"].update(filename="stdout",all_level="info")
+    # Retain canonical log settings used in successful readiness trials.
+    # Observe decoded wire messages independently of logging overhead.
     cm["data"][role+".yml"]=yaml.safe_dump(cfg,sort_keys=False)
     if role=="du":
         deployment=next(d for d in docs if d["kind"]=="Deployment")

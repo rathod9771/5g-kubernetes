@@ -1,4 +1,4 @@
-name: H-CRAN srsRAN Kubernetes v1.36.8 signaling investigation
+name: H-CRAN srsRAN Kubernetes v1.36.8 context cause investigation
 on:
   push:
     branches: [experiment/eight-ran-3gpp-20261211]
