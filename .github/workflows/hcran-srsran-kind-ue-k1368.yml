@@ -1,4 +1,4 @@
-name: H-CRAN srsRAN Kubernetes v1.36.8 context cause investigation
+name: H-CRAN srsRAN v1.36.8 tunnel continuity and ordered context qualification
 on:
   push:
     branches: [experiment/eight-ran-3gpp-20261211]
@@ -21,6 +21,7 @@ jobs:
             receipt: hcran-srsran-kind-ue-receipt.json
             status: HCRAN_SRSRAN_KUBERNETES_DUAL_UE_GTPU_PASS
     env:
+      QUALIFY_UE_CONTEXT: '1'
       QUALIFICATION_PROFILE: ${{ matrix.profile }}
       QUALIFICATION_SCRIPT: ${{ matrix.script }}
       RECEIPT: ${{ matrix.receipt }}
@@ -142,6 +143,8 @@ jobs:
           d=load(os.environ["RECEIPT"])
           if d["status"]!=os.environ["EXPECTED_STATUS"] or d["scenario"]!=os.environ["QUALIFICATION_PROFILE"]+"-srsran" or d["source_sha"]!=os.environ["GITHUB_SHA"] or d["cleanup"] is not True or d["no_container_restarts"] is not True:
               raise RuntimeError("Runtime receipt mismatch")
+          if (d.get("ue_context_wire") or {}).get("status")!="ORDERED_UE_CONTEXT_ESTABLISHMENT_PASS":
+              raise RuntimeError("Missing ordered context proof")
           proof={"status":"EXACT_KUBERNETES_RUNTIME_RECEIPT_PASS","profile":d["scenario"],"kubernetes_version":version,"kubelet_version":nodes[0]["status"]["nodeInfo"]["kubeletVersion"],"node_uid":nodes[0]["metadata"]["uid"],"source_sha":d["source_sha"],"runtime_receipt":os.environ["RECEIPT"],"runtime_receipt_sha256":hashlib.sha256((folder/os.environ["RECEIPT"]).read_bytes()).hexdigest(),"production_decision":"NO_GO"}
           (folder/"k1368-qualification-receipt.json").write_text(json.dumps(proof,indent=2)+"\n")
           print(json.dumps(proof),flush=True)

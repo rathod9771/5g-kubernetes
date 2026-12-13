@@ -16,6 +16,7 @@ import time
 import yaml
 import cloudran_srsran_kind_ue_helpers as k
 from ue_context_wire import qualify as qualify_context
+from ue_tunnel_readiness import observe_tunnel, wait_tunnel
 from cloudran_oai_one_ue import align_core_session
 
 k.NS="hcran-srs-ue-ci"
@@ -92,7 +93,6 @@ def timeout_diagnostics(release,fixture):
             if len(parts)>3 and (parts[1].endswith((":07D0",":07D1")) or parts[2].endswith((":07D0",":07D1"))):
                 pairs.append({"local":parts[1],"remote":parts[2],"state":parts[3]})
         print("HCRAN_ZMQ_SOCKET_STATE",release,json.dumps(pairs),flush=True)
-        context_proof=qualify_context(k.sh,pcap,cu,core,amf_service,cu_service,{label:ips[label] for label in DU_LABELS}) if os.getenv("QUALIFY_UE_CONTEXT")=="1" else None
         assoc=k.kub("exec","deployment/"+CU_LABEL,"-c","cu","--","cat","/proc/net/sctp/assocs",timeout=20)
         peer=k.pod_for(release)["status"]["podIP"]
         print("HCRAN_TIMEOUT_SCTP",release,json.dumps({"cu_associations":max(0,len(assoc.splitlines())-1),"du_peer_present":peer in assoc}),flush=True)
@@ -175,6 +175,8 @@ def main():
     capture=None
     failed_peer=None
     peer_started=None
+    launch_times={}
+    tunnel_evidence={}
     private=tempfile.TemporaryDirectory(prefix="oran-k8s-core-")
     config=Path(private.name)
     try:
@@ -271,6 +273,7 @@ exit 1
                     conf+='r = '+str(rb)+'; numerology = 1; band = 78; C = 3489420000L; ue-scan-carrier = 1; E = '+str(fs)+'; uecap_file = "/input/uecap.xml";\n'
                     secret("qualification-ue-"+peer,{"ue.conf":conf,"uecap.xml":capfile.read_text()})
                     peer_started=time.time()
+                    launch_times[release]=peer_started
                     install(release,"du","values-hcran-"+peer+".yaml",k.DU)
                     deadline=time.monotonic()+180
                     while time.monotonic()<deadline:
@@ -283,11 +286,15 @@ exit 1
                         failed_peer=release
                         timeout_diagnostics(release,frozen)
                         raise RuntimeError("ZMQ UE NAS/PDU timeout "+peer)
-                    tun=k.kub("exec","deployment/"+release,"-c","ue","--","ip","-o","-4","addr","show","dev","oaitun_ue1")
-                    found=re.findall(r"\binet (10\.45\.\d+\.\d+)/",tun)
-                    if len(found)!=1:
-                        raise RuntimeError("Missing unique tunnel IPv4 "+peer)
-                    ue_ips[peer]=found[0]
+                    try:
+                        state=wait_tunnel(k.kub,release)
+                    except Exception:
+                        failed_peer=release
+                        timeout_diagnostics(release,frozen)
+                        raise
+                    ue_ips[peer]=state["ipv4"]
+                    tunnel_evidence[release]={"initial":state}
+                    print("HCRAN_TUNNEL_INITIAL",release,json.dumps(state),flush=True)
                     if "ZMQ_DU_LISTENER_READY=PASS" not in raw:
                         raise RuntimeError("Missing explicit ZMQ startup readiness evidence "+peer)
                     print("HCRAN_UE_NAS_PDU=PASS",peer,flush=True)
@@ -300,13 +307,37 @@ exit 1
                     local=[line.split()[1].upper() for line in raw.splitlines()[1:] if len(line.split())>2]
                     if any(local.count(f"{addr}:{port:04X}")!=1 or f"00000000:{port:04X}" in local for port in ports):
                         raise RuntimeError("Invalid explicit GTP sockets "+release)
+                def check_tunnel(release,stage):
+                    state=observe_tunnel(k.kub,release)
+                    expected=ue_ips[release.rsplit("-",1)[1]]
+                    tunnel_evidence[release][stage]=state
+                    print("HCRAN_TUNNEL_"+stage.upper(),release,json.dumps(state),flush=True)
+                    if not state["ready"] or state["ipv4"]!=expected:
+                        raise RuntimeError("UE tunnel continuity failed "+release+" "+stage)
                 def ping(release):
+                    check_tunnel(release,"before_ping")
                     raw=k.kub("exec","deployment/"+release,"-c","ue","--","ping","-I","oaitun_ue1","-c","6","-W","2","10.45.0.1",timeout=30)
                     if not re.search(r"6 packets transmitted,\s*6 (?:packets )?received",raw) or "0% packet loss" not in raw:
                         raise RuntimeError("Concurrent UE connectivity failed "+release)
+                    check_tunnel(release,"after_ping")
                     print("HCRAN_CONCURRENT_ICMP=PASS",release,flush=True)
+                # Preserve the failing peer identity, including command failures.
                 with ThreadPoolExecutor(max_workers=2) as pool:
-                    list(pool.map(ping,DU_LABELS))
+                    futures={pool.submit(ping,release):release for release in DU_LABELS}
+                    for future,release in futures.items():
+                        try:
+                            future.result()
+                        except Exception:
+                            failed_peer=release
+                            peer_started=launch_times[release]
+                            print("HCRAN_FAILED_TRAFFIC_PEER",release,flush=True)
+                            try:
+                                state=observe_tunnel(k.kub,release)
+                                print("HCRAN_FAILED_TUNNEL",release,json.dumps(state),flush=True)
+                            except Exception:
+                                print("HCRAN_TUNNEL_OBSERVER_UNAVAILABLE",release,flush=True)
+                            timeout_diagnostics(release,frozen)
+                            raise
                 time.sleep(2)
             finally:
                 if capture.poll() is None:
@@ -350,6 +381,7 @@ exit 1
             if not request or not response or failure or min(request)>=min(response):
                 raise RuntimeError("Missing ordered successful setup "+name)
             setup[name]={"request":request,"response":response,"failure":failure}
+        context_proof=qualify_context(k.sh,pcap,cu,core,amf_service,cu_service,{label:ips[label] for label in DU_LABELS}) if os.getenv("QUALIFY_UE_CONTEXT")=="1" else None
         assoc=k.kub("exec","deployment/"+CU_LABEL,"-c","cu","--","cat","/proc/net/sctp/assocs")
         if len(assoc.splitlines())<4 or any(ips[label] not in assoc for label in DU_LABELS):
             raise RuntimeError("Missing simultaneous CU SCTP associations")
@@ -360,7 +392,7 @@ exit 1
         k.kub("delete","namespace",ns,"--wait=true","--timeout=120s")
         receipt={"status":"HCRAN_SRSRAN_KUBERNETES_DUAL_UE_GTPU_PASS","source_sha":os.getenv("GITHUB_SHA"),
                  "scenario":"hcran-srsran","source_image_scope":"pinned source equivalent CI build, not exact HP bytes",
-                 "setup":setup,"ue_context_wire":context_proof,"ue_ips":ue_ips,"NAS_registration":True,"PDU_session":True,"each_ue_icmp":[6,6],
+                 "setup":setup,"ue_context_wire":context_proof,"tunnel_evidence":tunnel_evidence,"ue_ips":ue_ips,"NAS_registration":True,"PDU_session":True,"each_ue_icmp":[6,6],
                  "per_du_f1u":per_du,"ngu":ngu,"capture_sha256":hashlib.sha256(pcap.read_bytes()).hexdigest(),
                  "image_ids":images,"F1U_port":38472,"N3_port":2152,"experimental_port_overlay":True,
                  "radio_validation_overlay":True,"zmq_listener_readiness":True,"small_capability_sha256":cap_sha,

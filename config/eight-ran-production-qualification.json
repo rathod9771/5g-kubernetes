@@ -25,7 +25,7 @@
       "category": "protocol",
       "reference": "TS 38.413/38.473",
       "acceptance": "Setup, context setup/modification/release and unsuccessful outcomes, correlated decoded evidence.",
-      "status": "OPEN"
+      "status": "PARTIAL"
     },
     {
       "id": "rrc_nas_session",
@@ -74,7 +74,7 @@
       "category": "production",
       "reference": "Kubernetes supported releases",
       "acceptance": "All eight profiles on maintained target version; node and API identity plus runtime receipt.",
-      "status": "OPEN"
+      "status": "PARTIAL"
     },
     {
       "id": "canonical_images",
@@ -146,7 +146,12 @@
       49089192899,
       49097046453,
       49097045856,
-      49097045833
+      49097045833,
+      49102894614,
+      49103428363,
+      49102318530,
+      49102318604,
+      49103428418
     ],
     "note": "Historical runs are not production evidence. Kubernetes upstream lists v1.29.14 as final 1.29 patch; reported v1.29.15 provenance must be independently resolved. Both 1.29 and 1.32 are EOL."
   },
@@ -168,24 +173,47 @@
       "vcran-oai",
       "vcran-srsran",
       "fran-oai",
-      "fran-srsran",
-      "hcran-srsran"
+      "fran-srsran"
     ],
     "failed": {
-      "hcran-oai": "pthread_setname_np return 2, exit 139"
+      "hcran-oai": "pthread_setname_np return 2, exit 139",
+      "hcran-srsran": "Latest v1.36.8 small UE NAS/PDU timeout; historical positive evidence retained in run 49097046453"
     },
     "runs": [
       49085116747,
       49085116992,
       49089192899,
-      49097046453
+      49097046453,
+      49102318604,
+      49103428418
     ],
-    "repeatability": "H-CRAN srsRAN latest pass after reverting info log overhead; causal mechanism and sustained stability unproven"
+    "repeatability": "H-CRAN srsRAN historical connectivity pass, latest context trial failed before NAS/PDU completion; default Kubernetes trial failed small UE ping after both NAS/PDU milestones. Not repeatably qualified."
   },
   "latest_regression": {
-    "run": 49097045833,
-    "passed": 869,
+    "run": 49103428363,
+    "passed": 887,
     "failed": 0,
     "skipped": 2
+  },
+  "context_establishment": {
+    "status": "PARTIAL",
+    "version": "v1.36.8",
+    "passed": [
+      "cloudran-oai",
+      "cloudran-srsran",
+      "vcran-oai",
+      "vcran-srsran",
+      "fran-oai",
+      "fran-srsran"
+    ],
+    "blocked": [
+      "hcran-oai",
+      "hcran-srsran"
+    ],
+    "runs": [
+      49102318604,
+      49103428418
+    ],
+    "scope": "Ordered positive UE context establishment within each interface only; no context modification/release qualification"
   }
 }
