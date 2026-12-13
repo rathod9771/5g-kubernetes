@@ -44,7 +44,16 @@ def main():
         if [c["name"] for c in pod["containers"]]!=["du"]:
             raise RuntimeError("Unexpected canonical DU containers")
         pod["containers"].append({"name":"ue","image":"localhost/cloudran-srs-ue/oai-nr-ue:zmq-w25","imagePullPolicy":"Never",
-            "command":["/bin/sh","-ec","sleep 8; exec /opt/oai-nr-ue/bin/nr-uesoftmodem -O /input/ue.conf"],
+            "command":["/bin/sh","-ec",
+                """sleep 8
+i=0
+until awk '$2 == "0100007F:07D0" && $4 == "0A" {found=1} END {exit !found}' /proc/net/tcp; do
+  i=$((i+1))
+  if [ "$i" -ge 60 ]; then echo ZMQ_DU_LISTENER_TIMEOUT; exit 1; fi
+  sleep 1
+done
+echo ZMQ_DU_LISTENER_READY=PASS
+exec /opt/oai-nr-ue/bin/nr-uesoftmodem -O /input/ue.conf"""],
             "securityContext":{"privileged":True,"runAsUser":0},
             "volumeMounts":[{"name":"ue-input","mountPath":"/input","readOnly":True},{"name":"tun","mountPath":"/dev/net/tun"}]})
         pod["volumes"].extend([{"name":"ue-input","secret":{"secretName":"qualification-ue-"+peer}},

@@ -52,6 +52,51 @@ def wait_log(label,pattern,peers,timeout):
         time.sleep(2)
     raise RuntimeError("Timed out waiting for "+label+" "+pattern.pattern)
 
+def timeout_diagnostics(release,fixture):
+    """Bounded structured evidence only; never publish raw UE/core logs."""
+    patterns={
+        "zmq_listener_ready":r"ZMQ_DU_LISTENER_READY=PASS",
+        "zmq_listener_timeout":r"ZMQ_DU_LISTENER_TIMEOUT",
+        "zmq_error":r"zmq[^\n]*(?:error|timeout|disconnect)",
+        "sync":r"initial sync successful|sync success|synchronization successful",
+        "mib":r"MIB decoded|received MIB",
+        "sib1":r"SIB1 decoded|received SIB1",
+        "random_access":r"random access.*success|RA procedure succeeded|contention resolution.*success",
+        "rrc_setup":r"Received NR_RRCSetup|RRC_CONNECTED|RRC Setup Complete",
+        "registration_request":r"Registration Request",
+        "registration_accept":fixture.REG.pattern,
+        "pdu_accept":fixture.PDU.pattern,
+        "registration_reject":r"Registration Reject",
+        "authentication_failure":r"authentication failure|MAC failure",
+        "prach":r"PRACH|random access preamble",
+        "out_of_sync":r"out.of.sync|radio link failure",
+        "late_samples":r"late sample|underflow|overflow|late event",
+        "assertion":r"assertion.*failed|AssertFatal|_Assert_Exit_",
+        "nas_timer":r"T3510|T3511|T3502",
+    }
+    for label,role in ((release,"ue"),(release,"du"),(CU_LABEL,"cu")):
+        try:
+            raw=k.kub("logs","deployment/"+label,"-c",role,check=False,timeout=20)
+            if role in ("cu","du"):
+                raw+="\n"+k.kub("exec","deployment/"+label,"-c",role,"--","tail","-n","3000","/tmp/"+role+".log",check=False,timeout=20)
+            counts={name:len(re.findall(expr,raw,re.I)) for name,expr in patterns.items()}
+            print("HCRAN_TIMEOUT_PROTOCOL",label,role,json.dumps(counts,sort_keys=True),flush=True)
+        except Exception:
+            print("HCRAN_TIMEOUT_LOG_OBSERVER_UNAVAILABLE",label,role,flush=True)
+    try:
+        raw=k.kub("exec","deployment/"+release,"-c","du","--","cat","/proc/net/tcp",timeout=20)
+        pairs=[]
+        for line in raw.splitlines()[1:]:
+            parts=line.split()
+            if len(parts)>3 and (parts[1].endswith((":07D0",":07D1")) or parts[2].endswith((":07D0",":07D1"))):
+                pairs.append({"local":parts[1],"remote":parts[2],"state":parts[3]})
+        print("HCRAN_ZMQ_SOCKET_STATE",release,json.dumps(pairs),flush=True)
+        assoc=k.kub("exec","deployment/"+CU_LABEL,"-c","cu","--","cat","/proc/net/sctp/assocs",timeout=20)
+        peer=k.pod_for(release)["status"]["podIP"]
+        print("HCRAN_TIMEOUT_SCTP",release,json.dumps({"cu_associations":max(0,len(assoc.splitlines())-1),"du_peer_present":peer in assoc}),flush=True)
+    except Exception:
+        print("HCRAN_TIMEOUT_SOCKET_OBSERVER_UNAVAILABLE",release,flush=True)
+
 def main():
     if os.getenv("GITHUB_ACTIONS")!="true" or os.getenv("RUNNER_ENVIRONMENT")!="github-hosted":
         raise RuntimeError("Disposable GitHub-hosted runner only")
@@ -169,12 +214,15 @@ exit 1
                             break
                         time.sleep(2)
                     else:
+                        timeout_diagnostics(release,frozen)
                         raise RuntimeError("ZMQ UE NAS/PDU timeout "+peer)
                     tun=k.kub("exec","deployment/"+release,"-c","ue","--","ip","-o","-4","addr","show","dev","oaitun_ue1")
                     found=re.findall(r"\binet (10\.45\.\d+\.\d+)/",tun)
                     if len(found)!=1:
                         raise RuntimeError("Missing unique tunnel IPv4 "+peer)
                     ue_ips[peer]=found[0]
+                    if "ZMQ_DU_LISTENER_READY=PASS" not in raw:
+                        raise RuntimeError("Missing explicit ZMQ startup readiness evidence "+peer)
                     print("HCRAN_UE_NAS_PDU=PASS",peer,flush=True)
                 if len(set(ue_ips.values()))!=2:
                     raise RuntimeError("Duplicate PDU session addresses")
@@ -248,7 +296,7 @@ exit 1
                  "setup":setup,"ue_ips":ue_ips,"NAS_registration":True,"PDU_session":True,"each_ue_icmp":[6,6],
                  "per_du_f1u":per_du,"ngu":ngu,"capture_sha256":hashlib.sha256(pcap.read_bytes()).hexdigest(),
                  "image_ids":images,"F1U_port":38472,"N3_port":2152,"experimental_port_overlay":True,
-                 "radio_validation_overlay":True,"small_capability_sha256":cap_sha,
+                 "radio_validation_overlay":True,"zmq_listener_readiness":True,"small_capability_sha256":cap_sha,
                  "macro_bandwidth_mhz":20,"small_bandwidth_mhz":10,"no_container_restarts":True,
                  "cleanup":True,"ric":"NOT_USED","mobility":"NOT_RUN","OSM":False,"production_decision":"NO_GO"}
         (out/"hcran-srsran-kind-ue-receipt.json").write_text(json.dumps(receipt,indent=2)+"\n")
