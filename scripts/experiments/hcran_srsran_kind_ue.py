@@ -15,6 +15,7 @@ import tempfile
 import time
 import yaml
 import cloudran_srsran_kind_ue_helpers as k
+from ue_context_wire import qualify as qualify_context
 from cloudran_oai_one_ue import align_core_session
 
 k.NS="hcran-srs-ue-ci"
@@ -91,6 +92,7 @@ def timeout_diagnostics(release,fixture):
             if len(parts)>3 and (parts[1].endswith((":07D0",":07D1")) or parts[2].endswith((":07D0",":07D1"))):
                 pairs.append({"local":parts[1],"remote":parts[2],"state":parts[3]})
         print("HCRAN_ZMQ_SOCKET_STATE",release,json.dumps(pairs),flush=True)
+        context_proof=qualify_context(k.sh,pcap,cu,core,amf_service,cu_service,{label:ips[label] for label in DU_LABELS}) if os.getenv("QUALIFY_UE_CONTEXT")=="1" else None
         assoc=k.kub("exec","deployment/"+CU_LABEL,"-c","cu","--","cat","/proc/net/sctp/assocs",timeout=20)
         peer=k.pod_for(release)["status"]["podIP"]
         print("HCRAN_TIMEOUT_SCTP",release,json.dumps({"cu_associations":max(0,len(assoc.splitlines())-1),"du_peer_present":peer in assoc}),flush=True)
@@ -358,7 +360,7 @@ exit 1
         k.kub("delete","namespace",ns,"--wait=true","--timeout=120s")
         receipt={"status":"HCRAN_SRSRAN_KUBERNETES_DUAL_UE_GTPU_PASS","source_sha":os.getenv("GITHUB_SHA"),
                  "scenario":"hcran-srsran","source_image_scope":"pinned source equivalent CI build, not exact HP bytes",
-                 "setup":setup,"ue_ips":ue_ips,"NAS_registration":True,"PDU_session":True,"each_ue_icmp":[6,6],
+                 "setup":setup,"ue_context_wire":context_proof,"ue_ips":ue_ips,"NAS_registration":True,"PDU_session":True,"each_ue_icmp":[6,6],
                  "per_du_f1u":per_du,"ngu":ngu,"capture_sha256":hashlib.sha256(pcap.read_bytes()).hexdigest(),
                  "image_ids":images,"F1U_port":38472,"N3_port":2152,"experimental_port_overlay":True,
                  "radio_validation_overlay":True,"zmq_listener_readiness":True,"small_capability_sha256":cap_sha,

@@ -129,7 +129,7 @@
   "historical": {
     "native": "8/8 bounded native",
     "helm_lifecycle": "20/20 zero replica",
-    "live_k1322": "7/8 historical initial passes; H-CRAN srsRAN latest repeat failed after logging change; H-CRAN OAI unresolved",
+    "live_k1322": "7/8; latest H-CRAN srsRAN retry passed; historical timing-sensitive failures remain",
     "reported_k12915": "7/8; H-CRAN OAI not qualified; reported version provenance unresolved",
     "run_ids": [
       48964600340,
@@ -143,7 +143,10 @@
       49085116416,
       49089192845,
       49089192794,
-      49089192899
+      49089192899,
+      49097046453,
+      49097045856,
+      49097045833
     ],
     "note": "Historical runs are not production evidence. Kubernetes upstream lists v1.29.14 as final 1.29 patch; reported v1.29.15 provenance must be independently resolved. Both 1.29 and 1.32 are EOL."
   },
@@ -165,20 +168,22 @@
       "vcran-oai",
       "vcran-srsran",
       "fran-oai",
-      "fran-srsran"
+      "fran-srsran",
+      "hcran-srsran"
     ],
     "failed": {
-      "hcran-oai": "pthread_setname_np return 2, exit 139",
-      "hcran-srsran": "small UE timeout; v1.36.8 aggregate N2 InitialContextSetupFailure and per-small-DU F1 context setup response observed; exact cause and UE correlation pending"
+      "hcran-oai": "pthread_setname_np return 2, exit 139"
     },
     "runs": [
       49085116747,
       49085116992,
-      49089192899
-    ]
+      49089192899,
+      49097046453
+    ],
+    "repeatability": "H-CRAN srsRAN latest pass after reverting info log overhead; causal mechanism and sustained stability unproven"
   },
   "latest_regression": {
-    "run": 49089192845,
+    "run": 49097045833,
     "passed": 869,
     "failed": 0,
     "skipped": 2

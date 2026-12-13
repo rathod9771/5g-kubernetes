@@ -11,6 +11,7 @@ import tempfile
 import time
 import yaml
 import cloudran_srsran_kind_ue_helpers as k
+from ue_context_wire import qualify as qualify_context
 from cloudran_oai_one_ue import align_core_session
 
 PROFILE=os.environ.get("QUALIFICATION_PROFILE","")
@@ -203,6 +204,7 @@ exit 1
         print("WIRE_OBSERVATION="+json.dumps(setup),flush=True)
         if any(not p["request"] or not p["response"] or p["failure"] or min(p["request"])>=min(p["response"]) for p in setup.values()):
             raise RuntimeError("Missing ordered successful NGAP/F1AP setup")
+        context_proof=qualify_context(k.sh,pcap,cu,core,amf_service,cu_service,{"du":du}) if os.getenv("QUALIFY_UE_CONTEXT")=="1" else None
         # Read enforced CPU ceilings from the actual RAN container cgroups.
         # Canonical srsRAN profiles deliberately omit hard memory ceilings.
         resources={}
@@ -274,7 +276,7 @@ print(json.dumps({'health':json.loads(get('/health')),'result':result,'processed
         for role in ("du","cu"): k.helm("uninstall",PREFIX+role,"--wait","--timeout","120s")
         k.kub("delete","namespace",ns,"--wait=true","--timeout=120s")
         receipt={"status":"SRSRAN_PROFILE_KUBERNETES_NAS_PDU_GTPU_PASS","source_sha":os.getenv("GITHUB_SHA"),
-                 "scenario":PROFILE+"-srsran","resource_cgroup_evidence":resources,"fog_service_evidence":fog_proof,"ue_to_fog_http":"NOT_RUN","hpa_scaling":"NOT_RUN","source_image_scope":"pinned source equivalent CI build, not exact HP image bytes","radio_validation_overlay":True,"setup":setup,"NAS_registration":True,"PDU_session":True,"UE_ipv4":True,"icmp":[6,6],
+                 "scenario":PROFILE+"-srsran","resource_cgroup_evidence":resources,"fog_service_evidence":fog_proof,"ue_to_fog_http":"NOT_RUN","hpa_scaling":"NOT_RUN","source_image_scope":"pinned source equivalent CI build, not exact HP image bytes","radio_validation_overlay":True,"setup":setup,"ue_context_wire":context_proof,"NAS_registration":True,"PDU_session":True,"UE_ipv4":True,"icmp":[6,6],
                  "G_PDU_counts":counts,"capture_sha256":hashlib.sha256(pcap.read_bytes()).hexdigest(),
                  "image_ids":images,"F1U_port":38472,"N3_port":2152,"experimental_port_overlay":True,"no_container_restarts":True,"cleanup":True,"E2":False,"OSM":False,"production_decision":"NO_GO"}
         (out/"srsran-profiles-kind-ue-receipt.json").write_text(json.dumps(receipt,indent=2)+"\n")
