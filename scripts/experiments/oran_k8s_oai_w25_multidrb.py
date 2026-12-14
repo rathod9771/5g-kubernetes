@@ -54,13 +54,55 @@ def wait_log(label,pattern,peers,timeout):
         time.sleep(2)
     raise RuntimeError("Timed out waiting for "+label+" "+pattern.pattern)
 
-def wait_session_ipv4(peers, timeout):
+CORE_NFS=("nrf","scp","ausf","udm","udr","nssf","pcf","bsf","smf","upf","amf")
+
+def core_exec(*args, timeout=20):
+    return subprocess.run(["kubectl","--context",k.CTX,"-n",k.NS,"exec","deployment/qualification-core","--",*args],
+                          text=True,capture_output=True,timeout=timeout)
+
+def core_health(out, phase, require=True):
+    # Validate actual process identities and AMF listening endpoint, not pod phase alone.
+    command="""for nf in nrf scp ausf udm udr nssf pcf bsf smf upf amf; do
+      pid=$(cat /tmp/stage4k-log/$nf.pid 2>/dev/null || true)
+      if [ -n "$pid" ] && [ -r /proc/$pid/comm ] && [ "$(cat /proc/$pid/comm)" = "open5gs-${nf}d" ]; then
+        state=$(awk '/^State:/{print $2}' /proc/$pid/status)
+        printf 'NF %s %s %s\\n' "$nf" "$pid" "$state"
+      else printf 'NF %s 0 MISSING\\n' "$nf"; fi
+    done
+    if awk 'NR>1 && $6==38412 {found=1} END{exit !found}' /proc/net/sctp/eps; then echo 'AMF_SCTP_LISTEN yes'; else echo 'AMF_SCTP_LISTEN no'; fi
+    """
+    # /proc/net/sctp/eps uses column 6 for LPORT on Linux.
+    try:
+        result=core_exec("/bin/sh","-c",command)
+        rows={nf:{"pid":int(pid),"state":state} for nf,pid,state in re.findall(r"^NF (\w+) (\d+) (\w+)$",result.stdout,re.M)}
+        listening="AMF_SCTP_LISTEN yes" in result.stdout
+        ok=result.returncode==0 and set(rows)==set(CORE_NFS) and all(v["pid"]>1 and v["state"] in ("R","S","D","I") for v in rows.values()) and listening
+        snapshot={"phase":phase,"exec_returncode":result.returncode,"processes":rows,"amf_sctp_listener":listening,"ok":ok}
+        if result.returncode:
+            snapshot["exec_error_present"]=bool(result.stderr)
+    except subprocess.TimeoutExpired:
+        snapshot={"phase":phase,"exec_timeout":True,"ok":False}
+    path=out/"oran-k8s-oai-w25-multidrb-core-health.json"
+    history=json.loads(path.read_text()) if path.exists() else []
+    history.append(snapshot)
+    path.write_text(json.dumps(history,indent=2)+"\n")
+    if not snapshot["ok"] or phase!="session_poll":
+        print("OAI_CORE_HEALTH="+json.dumps(snapshot),flush=True)
+    if require and not snapshot["ok"]:
+        raise RuntimeError("Core process/listener health failed: "+phase)
+    return snapshot
+
+def wait_session_ipv4(peers, timeout, out):
     # w50 NAS has several dispatch paths into handle_pdu_session_accept;
     # not all print the legacy Accept string. Verify the actual NAS-created
     # interface against the independently assigned SMF session address.
     deadline=time.monotonic()+timeout
     while time.monotonic()<deadline:
         k.demand(peers)
+        core_health(out,"session_poll")
+        cu_log=k.kub("logs","deployment/oran-oai-cu",check=False)
+        if "Received SCTP SHUTDOWN EVENT" in cu_log or "NGAP_DEREGISTERED_GNB_IND" in cu_log:
+            raise RuntimeError("AMF SCTP association lost before UE session qualification")
         tun=k.kub("exec","deployment/qualification-ue","--","ip","-o","-4","addr","show","dev","oaitun_ue1",check=False)
         addresses=re.findall(r"\binet (10\.45\.\d+\.\d+)/\d+\b",tun)
         smf=k.kub("exec","deployment/qualification-core","--","cat","/tmp/stage4k-log/smf.log")
@@ -156,7 +198,7 @@ def main():
         k.sh(sys.executable,str(BASELINE/"core_config.py"),"--directory",str(config),
              "--core-ip","POD_IP","--mongo-ip",mongo_ip)
         align_core_session(config)
-        nfs=("nrf","scp","ausf","udm","udr","nssf","pcf","bsf","smf","upf","amf")
+        nfs=CORE_NFS
         cfg={nf+".yaml":(config/(nf+".yaml")).read_text() for nf in nfs}
         cfg["start.sh"]="""set -euo pipefail
 mkdir -p /tmp/core-config /tmp/stage4k-log
@@ -164,11 +206,26 @@ for f in /input/*.yaml; do sed "s/POD_IP/${POD_IP}/g" "$f" > "/tmp/core-config/$
 ip tuntap add dev ogstun mode tun
 ip addr add 10.45.0.1/16 dev ogstun
 ip link set ogstun up
+pids=()
 for nf in nrf scp ausf udm udr nssf pcf bsf smf upf amf; do
   /opt/open5gs/bin/open5gs-${nf}d -c /tmp/core-config/$nf.yaml > /tmp/stage4k-log/$nf.log 2>&1 &
+  pid=$!
+  echo "$pid" > /tmp/stage4k-log/$nf.pid
+  pids+=("$pid")
   sleep .5
+  kill -0 "$pid"
 done
-wait -n
+set +e
+wait -n "${pids[@]}"
+rc=$?
+echo "CORE_NF_EXIT wait_rc=$rc"
+for nf in nrf scp ausf udm udr nssf pcf bsf smf upf amf; do
+  pid=$(cat /tmp/stage4k-log/$nf.pid)
+  if ! kill -0 "$pid" 2>/dev/null; then
+    echo "CORE_NF_EXITED nf=$nf pid=$pid"
+    tail -n 25 "/tmp/stage4k-log/$nf.log"
+  fi
+done
 exit 1
 """
         k.apply({"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"qualification-core"},"data":cfg})
@@ -177,7 +234,8 @@ exit 1
         deploy("qualification-core",CORE,["/bin/bash","/input/start.sh"],
             env=[{"name":"POD_IP","valueFrom":{"fieldRef":{"fieldPath":"status.podIP"}}},{"name":"DB_URI","value":"mongodb://"+mongo_ip+"/open5gs"}],
             volumes=[{"name":"core-config","configMap":{"name":"qualification-core"}},tunvol],
-            mounts=[{"name":"core-config","mountPath":"/input","readOnly":True},tunmount],privileged=True)
+            mounts=[{"name":"core-config","mountPath":"/input","readOnly":True},tunmount],privileged=True,
+            resources={"requests":{"cpu":"1","memory":"512Mi"}})
         deadline=time.monotonic()+60
         while time.monotonic()<deadline:
             k.demand(labels[:2])
@@ -187,6 +245,7 @@ exit 1
             time.sleep(2)
         else: raise RuntimeError("Not all eleven core processes present")
         time.sleep(4)
+        core_health(out,"core_startup")
         pid=k.sh("docker","inspect","--format","{{.State.Pid}}","oran-ci-control-plane").strip()
         if not pid.isdecimal() or int(pid)<=1: raise RuntimeError("Invalid kind PID")
         node_ns=k.sh("sudo","-n","stat","-Lc","%i","/proc/"+pid+"/ns/net").strip()
@@ -211,6 +270,7 @@ exit 1
                         raise RuntimeError("main/init image mismatch or restart "+role)
                 wait_log("oran-oai-du",re.compile(r"Version:.*3d5e648816bfeea5f7c05f3672fbf174b22c04d7"),labels[:4],60)
                 wait_log("oran-oai-cu",re.compile(r"DU 3584 .*sending F1 Setup Response",re.I),labels[:4],90)
+                core_health(out,"before_ue_start")
                 du_ip=k.pod_for("oran-oai-du")["status"]["podIP"]
                 sim=frozen.SIM
                 conf='uicc0 = { imsi = "'+sim["imsi"]+'"; key = "'+sim["key"]+'"; opc = "'+sim["opc"]+'"; pdu_sessions = ({ dnn = "internet"; nssai_sst = 1; nssai_sd = 0x010203; ifname = "oaitun_ue1"; }); };\n'
@@ -224,7 +284,8 @@ exit 1
                     raise RuntimeError("w50 UE pod image mismatch or restart")
                 wait_log("qualification-ue",re.compile(r"Version:.*3d5e648816bfeea5f7c05f3672fbf174b22c04d7"),labels,60)
                 wait_log("qualification-ue",frozen.REG,labels,180)
-                session_proof=wait_session_ipv4(labels,120)
+                session_proof=wait_session_ipv4(labels,120,out)
+                core_health(out,"session_established")
                 # Open5GS installs the dedicated flow after initial session setup.
                 # Require actual CU assignment and the later RRC completion, not just a DB rule.
                 deadline=time.monotonic()+90
@@ -247,6 +308,7 @@ exit 1
                 ping=k.kub("exec","deployment/qualification-ue","--","ping","-I","oaitun_ue1","-c","4","-W","2","10.45.0.1")
                 if not re.search(r"4 packets transmitted,\s*4 (?:packets )?received",ping) or "0% packet loss" not in ping:
                     raise RuntimeError("ICMP not loss-free")
+                core_health(out,"before_kpm_traffic")
                 rp.check(ric_proof)
                 ping_proc=subprocess.Popen(["kubectl","--context",k.CTX,"-n",ns,"exec","deployment/qualification-ue","--","ping","-I","oaitun_ue1","-c","48","-i","0.5","-W","2","10.45.0.1"],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
                 try:
@@ -273,6 +335,7 @@ exit 1
                     except subprocess.TimeoutExpired: capture.kill();capture.wait(timeout=5)
         rp.check(ric_proof)
         k.demand(labels)
+        core_health(out,"after_kpm_traffic")
         ips={label:k.pod_for(label)["status"]["podIP"] for label in labels}
         cu=ips["oran-oai-cu"];du=ips["oran-oai-du"];core=ips["qualification-core"]
         def frames(expr):
@@ -418,9 +481,26 @@ exit 1
                 raw="\n".join(raw.splitlines()[-80:])
             for value in frozen.SIM.values(): raw=re.sub(re.escape(value),"[SYNTH]",raw,flags=re.I)
             print(l+" redacted diagnostics:\n"+raw[-(24000 if l=="qualification-ue" else 6000):],flush=True)
-        raw=k.kub("exec","deployment/qualification-core","--","/bin/sh","-c","for f in /tmp/stage4k-log/*.log; do echo ====; tail -n 30 \"$f\"; done",check=False)
-        for value in frozen.SIM.values(): raw=re.sub(re.escape(value),"[SYNTH]",raw,flags=re.I)
-        print("Core redacted diagnostics:\n"+raw[-15000:],flush=True)
+        try:
+            core_health(out,"failure",require=False)
+        except Exception as exc:
+            print("Core failure health collection: "+type(exc).__name__,flush=True)
+        # Collect critical NF logs separately; surface failed exec instead of hiding stderr.
+        for nf in ("amf","smf","upf","nrf","scp","ausf","udm","udr","pcf","nssf","bsf"):
+            try:
+                result=core_exec("tail","-n","35","/tmp/stage4k-log/"+nf+".log")
+                raw=result.stdout+"\n"+result.stderr
+                for value in frozen.SIM.values(): raw=re.sub(re.escape(value),"[SYNTH]",raw,flags=re.I)
+                print("Core "+nf+" redacted diagnostics rc="+str(result.returncode)+":\n"+raw[-6500:],flush=True)
+            except Exception as exc:
+                print("Core "+nf+" diagnostics unavailable: "+type(exc).__name__,flush=True)
+        # No raw capture or NAS credentials published; retain SCTP control-frame numbers.
+        if pcap.exists() and pcap.stat().st_size:
+            try:
+                summary=k.sh("tshark","-n","-r",str(pcap),"-Y","sctp.port==38412 && (sctp.chunk_type==6 || sctp.chunk_type==7 || sctp.chunk_type==8 || sctp.chunk_type==14)","-T","fields","-e","frame.number","-e","ip.src","-e","ip.dst","-e","sctp.chunk_type",timeout=60)
+                print("NGAP_SCTP_TERMINATION_WIRE="+summary[:6000],flush=True)
+            except Exception as exc:
+                print("NGAP termination decode unavailable: "+type(exc).__name__,flush=True)
         raise
     finally:
         private.cleanup()

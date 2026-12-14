@@ -167,6 +167,7 @@ jobs:
             ${{ runner.temp }}/oran-k8s-oai-w25-multidrb-failure-status.json
             ${{ runner.temp }}/oran-k8s-image-proof.txt
             ${{ runner.temp }}/oran-w25-cu-build-proof.txt
+            ${{ runner.temp }}/oran-k8s-oai-w25-multidrb-core-health.json
             ${{ runner.temp }}/oran-w25-cu-nssai.patch
             ${{ runner.temp }}/oran-k8s-oai-w25-multidrb-e2-diagnostics.json
             ${{ runner.temp }}/oran-ue-evidence/source-pins.txt

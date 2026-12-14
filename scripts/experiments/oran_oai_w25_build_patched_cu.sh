@@ -52,3 +52,12 @@ actual="$(docker exec oran-ci-control-plane crictl inspecti "$PATCHED" | python3
 test "$actual" = "$patched_id"
 printf '%s\n' "patched_image=$patched_id" "patched_binary_sha256=$binary_sha" "kind_image=$actual" >> "$PROOF"
 printf '%s\n' "ORAN_PATCHED_CU_IMAGE_ID=$patched_id" "ORAN_PATCHED_CU_BINARY_SHA=$binary_sha" >> "$GITHUB_ENV"
+# Release only the build products/cache on this disposable GitHub-hosted runner.
+# Keep stock/overlay images, kind node, DU, UE and Core images.
+docker rm "$cid"
+rm -rf "$ctx"
+trap - EXIT
+docker image rm oran-w25-cu-builder:local oran-w25-cu-builder-base:local
+docker builder prune --all --force
+{ df -h /; free -m; for f in /proc/pressure/{cpu,memory,io}; do echo "$f"; cat "$f"; done; } >> "$PROOF"
+
