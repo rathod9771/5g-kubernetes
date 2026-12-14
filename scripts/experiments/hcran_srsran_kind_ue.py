@@ -23,7 +23,8 @@ k.NS="hcran-srs-ue-ci"
 CU_LABEL="hcran-srsran-cu"
 DU_LABELS=("hcran-srsran-macro","hcran-srsran-small")
 CAUSE_VARIANT=os.getenv("SRS_CONTEXT_CAUSE_FIX")=="1"
-k.CU="localhost/cloudran-srs-ue/srsran:25.04.0-context-cause-ci" if CAUSE_VARIANT else "localhost/cloudran-srs-ue/srsran:25.04.0-11c9bbabb6"
+CU_WIDE_VARIANT=os.getenv("SRS_CU_WIDE_ID_FIX")=="1"
+k.CU="localhost/cloudran-srs-ue/srsran:25.04.0-cu-wide-id-ci" if CU_WIDE_VARIANT else ("localhost/cloudran-srs-ue/srsran:25.04.0-context-cause-ci" if CAUSE_VARIANT else "localhost/cloudran-srs-ue/srsran:25.04.0-11c9bbabb6")
 k.DU=k.CU
 MONGO="localhost/cloudran-srs-ue/mongo:6-frozen"
 UE="localhost/cloudran-srs-ue/oai-nr-ue:zmq-w25"
@@ -392,8 +393,8 @@ exit 1
             k.helm("uninstall",label,"--wait","--timeout","120s")
         k.kub("delete","namespace",ns,"--wait=true","--timeout=120s")
         receipt={"status":"HCRAN_SRSRAN_KUBERNETES_DUAL_UE_GTPU_PASS","source_sha":os.getenv("GITHUB_SHA"),
-                 "scenario":"hcran-srsran","source_image_scope":"pinned source plus NGAP cause-reporting correction, diagnostic CI only" if CAUSE_VARIANT else "pinned source equivalent CI build, not exact HP bytes",
-                 "context_cause_reporting_variant":CAUSE_VARIANT,
+                 "scenario":"hcran-srsran","source_image_scope":"pinned source plus cause reporting and experimental CU-wide ID allocator, diagnostic CI only" if CU_WIDE_VARIANT else ("pinned source plus NGAP cause-reporting correction, diagnostic CI only" if CAUSE_VARIANT else "pinned source equivalent CI build, not exact HP bytes"),
+                 "context_cause_reporting_variant":CAUSE_VARIANT,"cu_wide_id_variant":CU_WIDE_VARIANT,
                  "setup":setup,"ue_context_wire":context_proof,"tunnel_evidence":tunnel_evidence,"ue_ips":ue_ips,"NAS_registration":True,"PDU_session":True,"each_ue_icmp":[6,6],
                  "per_du_f1u":per_du,"ngu":ngu,"capture_sha256":hashlib.sha256(pcap.read_bytes()).hexdigest(),
                  "image_ids":images,"F1U_port":38472,"N3_port":2152,"experimental_port_overlay":True,

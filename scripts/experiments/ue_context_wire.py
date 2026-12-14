@@ -68,6 +68,7 @@ def qualify(sh, pcap, cu, core, amf_service, cu_service, dus):
         up=f"ip.src=={du}"
         down=f"ip.src=={cu} || ip.src=={cu_service}"
         f1[label]=verify_pairs(read,scope,"f1ap","InitialULRRCMessageTransfer","UEContextSetupRequest","UEContextSetupResponse","UEContextSetupFailure","f1ap.GNB_CU_UE_F1AP_ID",1,up,down,up)
+    print("F1_CU_CONTEXT_IDS",json.dumps({label:rows[0]["context_id"] for label,rows in f1.items()},sort_keys=True),flush=True)
     if len({p[0]["context_id"] for p in f1.values()})!=len(dus):
         raise RuntimeError("F1 CU UE context identity collision")
     proof={"status":"ORDERED_UE_CONTEXT_ESTABLISHMENT_PASS","ngap":ng,"f1ap":f1,"scope":"Positive setup only; correlation within each interface, not F1-to-NGAP identity mapping; no release/modification or RF certification"}

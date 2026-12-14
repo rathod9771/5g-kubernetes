@@ -35,12 +35,24 @@ if [ "${SRS_E2_PLMN_FIX:-0}" = 1 ]; then
 fi
 if [ "${SRS_CONTEXT_CAUSE_FIX:-0}" = 1 ]; then
   test "${SRS_E2_PLMN_FIX:-0}" = 0
-  test "$SRS_IMAGE" = localhost/cloudran-srs-ue/srsran:25.04.0-context-cause-ci
+  if [ "${SRS_CU_WIDE_ID_FIX:-0}" = 1 ]; then
+    test "$SRS_IMAGE" = localhost/cloudran-srs-ue/srsran:25.04.0-cu-wide-id-ci
+  else
+    test "$SRS_IMAGE" = localhost/cloudran-srs-ue/srsran:25.04.0-context-cause-ci
+  fi
   python3 "$ROOT/scripts/experiments/srsran_context_cause_fix.py" "$SOURCE"
   git -C "$SOURCE" diff --check
   test "$(git -C "$SOURCE" diff --name-only)" = lib/cu_cp/routines/initial_context_setup_routine.cpp
   git -C "$SOURCE" diff -- lib/cu_cp/routines/initial_context_setup_routine.cpp > "$OUT/context-cause.patch"
   sha256sum "$OUT/context-cause.patch" > "$OUT/context-cause-patch.sha256"
+fi
+if [ "${SRS_CU_WIDE_ID_FIX:-0}" = 1 ]; then
+  test "${SRS_CONTEXT_CAUSE_FIX:-0}" = 1
+  python3 "$ROOT/scripts/experiments/srsran_cu_wide_id_fix.py" "$SOURCE"
+  git -C "$SOURCE" diff --check
+  test "$(git -C "$SOURCE" diff --name-only | wc -l)" -eq 3
+  git -C "$SOURCE" diff -- lib/f1ap/cu_cp/ue_context/f1ap_cu_ue_context.h tests/unittests/f1ap/cu_cp/f1ap_cu_ue_context_test.cpp > "$OUT/cu-wide-id.patch"
+  sha256sum "$OUT/cu-wide-id.patch" > "$OUT/cu-wide-id-patch.sha256"
 fi
 BASE="ubuntu@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391"
 docker pull "$BASE"

@@ -155,7 +155,15 @@
       49107158931,
       49107158953,
       49107158882,
-      49107158928
+      49107158928,
+      49205960033,
+      49205959973,
+      49205959994,
+      49205959987,
+      49205959979,
+      49205960028,
+      49205960076,
+      49205960037
     ],
     "note": "Historical runs are not production evidence. Kubernetes upstream lists v1.29.14 as final 1.29 patch; reported v1.29.15 provenance must be independently resolved. Both 1.29 and 1.32 are EOL."
   },
@@ -181,7 +189,7 @@
     ],
     "failed": {
       "hcran-oai": "pthread_setname_np return 2, exit 139",
-      "hcran-srsran": "InitialContextSetupFailure RAN UE 1 AMF UE 2, protocol cause 6 (unspecified); pinned source discards specific internal cause; root runtime cause unresolved"
+      "hcran-srsran": "Unmodified image intermittently fails initial context setup; cause-reporting variant passed dual NAS/PDU/tunnel/ICMP but failed CU-wide F1AP ID uniqueness. Per-DU allocator in pinned source; experimental non-recycling CU-wide allocator pending validation."
     },
     "runs": [
       49085116747,
@@ -190,13 +198,14 @@
       49097046453,
       49102318604,
       49103428418,
-      49107158931
+      49107158931,
+      49205960037
     ],
-    "repeatability": "Default Kubernetes latest tunnel continuity pass; maintained v1.36.8 latest initial context setup failure. Diagnostic source variant is not canonical image qualification."
+    "repeatability": "Default Kubernetes and four native srsRAN regressions passed; v1.36.8 diagnostic variant failed strict F1AP ID uniqueness. Canonical image remains unqualified."
   },
   "latest_regression": {
-    "run": 49107158882,
-    "passed": 893,
+    "run": 49205960033,
+    "passed": 897,
     "failed": 0,
     "skipped": 2
   },
