@@ -1,0 +1,5 @@
+# Stage 28C4B2 — Actual read-only RC dispatch
+
+Build run 49261371723 and offline 49261371580 passed. Full gNB source build receipt contains all preview markers and binary hash a870af950988cf9f2c5431d387bf816ff67a5680e6d949f45bc7b1708b2b7c10.
+
+Separate isolated workflow reuses the passing direct NRF, multi-DRB/KPM harness and source pins, compiles the preview CU and a dedicated FlexRIC xApp, enables preview only through the Helm post-rendered CU env. The client uses actual NGAP identity and the isolated GUAMI config. Three requests: existing mapping no-op, protected default target, mismatched AMF identity. Require ordered RRC task rejection reasons, unchanged assignment and RRC completion count, post-preview ping, three CU-directed E2 requests and acknowledgements, no DU-directed control. ACK only establishes transport response, not application success. No candidate path or live mutation qualification; compatible multi-flow baseline and resource class, transaction completion/rollback and outcome handling remain pending. No canonical chart/main/host changes. Production NO_GO.
