@@ -1,0 +1,49 @@
+name: O-RAN OAI RC-to-RRC E1 mapping component
+on:
+  push:
+    branches: [experiment/oran-conformance-20261210]
+    paths:
+      - .github/workflows/oran-oai-rc-e1-mapping-component.yml
+      - scripts/experiments/oran_oai_rc_e1_mapping_component.py
+      - scripts/experiments/oran_oai_rc_sdap_component.py
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    if: github.ref == 'refs/heads/experiment/oran-conformance-20261210'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: OPENAIRINTERFACE/openairinterface5g
+          ref: 4941f44043e6dcec81b2041e83dbae4bee6f737d
+          path: oai-w13
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: OPENAIRINTERFACE/openairinterface5g
+          ref: 31eb466a7d598a7f0a8850b0a7405dca16290b9a
+          path: oai-w25
+          persist-credentials: false
+      - name: Qualify actual upstream SDAP and E1 mapping composition
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          python3 -m py_compile scripts/experiments/oran_oai_rc_e1_mapping_component.py
+          python3 scripts/experiments/oran_oai_rc_sdap_component.py oai-w13 oai-w25 "$RUNNER_TEMP/oai-rc-sdap"
+          python3 scripts/experiments/oran_oai_rc_e1_mapping_component.py oai-w25 "$RUNNER_TEMP/oai-rc-sdap/sdap_component.c" "$RUNNER_TEMP/oai-rc-e1"
+          test -z "$(git -C oai-w13 status --porcelain)"
+          test -z "$(git -C oai-w25 status --porcelain)"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: oran-oai-rc-e1-mapping-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/oai-rc-e1/receipt.json
+            ${{ runner.temp }}/oai-rc-e1/e1_mapping_component.c
+            ${{ runner.temp }}/oai-rc-sdap/receipt.json
+          if-no-files-found: warn
