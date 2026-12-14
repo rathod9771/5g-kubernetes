@@ -1,0 +1,7 @@
+# Stage 28C4B1 — Compile RC callback to RRC task preview
+
+Stage 28C4A run 49258837522 and offline 49258837065 passed. Five new composition cases plus six prior SDAP cases passed with ASan/UBSan. This is a native extracted fixture, not actual RRC task or E1AP wire.
+
+This build-only experiment adds an opt-in RC action-2 parser and scalar-owned ITTI request to TASK_RRC_GNB. RRC thread checks composite UE identity (RAN/CU F1AP and AMF NGAP IDs, GUAMI), active context, busy flags, target DRB/session, QFI, source/target default bearer protection, nonempty source and target, and conservative aggregate capacity. No state changes, no E1 request, no NGAP response. The callback is disabled unless OAI_RC_MAPPING_PREVIEW=1. It retains the legacy FlexRIC answer shape, which is NOT a qualified success/failure outcome. The binary is not deployed in this workflow. Full build and marker verification only. Separate future runtime preview and transaction implementation must qualify actual request/outcome identity, resource class/dedicated bearer policy, direction semantics, rollback, and RRC completion without fabricating NGAP transactions. Do not use the previous two-flow baseline for this move: neither DRB has spare flow and default bearer is protected. A later compatible multi-flow baseline is required.
+
+The existing w25 S-NSSAI patch is retained in the build. No changes to canonical charts, hosts, or main. Production NO_GO.

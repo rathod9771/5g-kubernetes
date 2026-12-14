@@ -1,0 +1,61 @@
+name: O-RAN OAI RC RRC task preview build
+on:
+  push:
+    branches: [experiment/oran-conformance-20261210]
+    paths:
+      - .github/workflows/oran-oai-rc-rrc-preview-build.yml
+      - scripts/experiments/oran_oai_rc_rrc_preview.py
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    if: github.ref == 'refs/heads/experiment/oran-conformance-20261210'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare pinned source and exact read-only patch
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          SRC="$RUNNER_TEMP/oai-w25-rc-preview"
+          git init -q "$SRC"
+          git -C "$SRC" remote add origin https://github.com/OPENAIRINTERFACE/openairinterface5g.git
+          git -C "$SRC" fetch --depth 1 origin 31eb466a7d598a7f0a8850b0a7405dca16290b9a
+          git -C "$SRC" checkout --detach FETCH_HEAD
+          git -C "$SRC" submodule update --init --recursive --depth 1
+          python3 scripts/experiments/oran_oai_w25_preserve_nssai.py "$SRC"
+          python3 scripts/experiments/oran_oai_rc_rrc_preview.py "$SRC" "$RUNNER_TEMP/rc-preview-source.json"
+          git -C "$SRC" diff --check
+          git -C "$SRC" diff > "$RUNNER_TEMP/rc-preview.patch"
+          git -C "$SRC" submodule status --recursive > "$RUNNER_TEMP/rc-preview-submodules.txt"
+      - name: Build full pinned OAI gNB with RRC ITTI preview
+        run: |
+          set -euo pipefail
+          SRC="$RUNNER_TEMP/oai-w25-rc-preview"
+          docker build --progress=plain -t oran-w25-cu-builder-base:local -f "$SRC/docker/Dockerfile.base.ubuntu" "$SRC"
+          docker build --progress=plain -t oran-w25-rc-preview:local -f scripts/experiments/oran_oai_w25_cu_builder.Dockerfile "$SRC"
+          cid="$(docker create oran-w25-rc-preview:local)"
+          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+          docker cp "$cid:/oai-ran/cmake_targets/ran_build/build/nr-softmodem" "$RUNNER_TEMP/nr-softmodem-preview"
+          strings "$RUNNER_TEMP/nr-softmodem-preview" > "$RUNNER_TEMP/rc-preview-strings.txt"
+          grep -F 'OAI_RC_PREVIEW_ENQUEUED' "$RUNNER_TEMP/rc-preview-strings.txt"
+          grep -F 'OAI_RC_PREVIEW_CANDIDATE' "$RUNNER_TEMP/rc-preview-strings.txt"
+          grep -F 'OAI_RC_PREVIEW_REJECT' "$RUNNER_TEMP/rc-preview-strings.txt"
+          grep -F 'OAI_NSSAI_PRESERVED session=' "$RUNNER_TEMP/rc-preview-strings.txt"
+          sha256sum "$RUNNER_TEMP/nr-softmodem-preview" > "$RUNNER_TEMP/rc-preview-binary.sha256"
+          python3 -c 'import json,os,pathlib; p=pathlib.Path(os.environ["RUNNER_TEMP"]); d=json.loads((p/"rc-preview-source.json").read_text()); d.update(status="OAI_RC_RRC_PREVIEW_FULL_BUILD_PASS",full_gnb_build=True,binary_sha256=(p/"rc-preview-binary.sha256").read_text().split()[0]); (p/"rc-preview-build-receipt.json").write_text(json.dumps(d,indent=2)+"\n"); print(json.dumps(d))'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: oran-oai-rc-rrc-preview-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/rc-preview-source.json
+            ${{ runner.temp }}/rc-preview.patch
+            ${{ runner.temp }}/rc-preview-submodules.txt
+            ${{ runner.temp }}/rc-preview-binary.sha256
+            ${{ runner.temp }}/rc-preview-build-receipt.json
+          if-no-files-found: warn
