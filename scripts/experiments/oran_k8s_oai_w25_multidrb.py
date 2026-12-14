@@ -20,7 +20,9 @@ k.NS="oran-oai-w25-multidrb-ci"
 W25="localhost/oran-ci/oai-gnb:w25-pinned"
 W25_DIGEST="sha256:3ed04495f627aa631758ee5d522fe9895a0466402101f57eabc896fdf48f1cc0"
 W25_IMAGE_ID="sha256:baba005b4e05570353bbfa8e765667c8b3d735f002d5e430a82db19dd53124c9"
-k.CU=k.DU=W25
+W50_DU="localhost/oran-ci/oai-gnb:w50-du"
+k.CU=W25
+k.DU=W50_DU
 MONGO="localhost/oran-ci/mongo:6-frozen"
 UE="localhost/oran-ci/oai-nr-ue:frozen"
 CORE=k.CORE
@@ -62,6 +64,16 @@ def main():
     loaded=json.loads(k.sh("docker","exec","oran-ci-control-plane","crictl","inspecti",W25))["status"]["id"]
     if loaded!=W25_IMAGE_ID: raise RuntimeError("w25 kind image identity mismatch")
     print("OAI_W25_IMAGE_PROOF="+json.dumps({"manifest":W25_DIGEST,"image_id":loaded}),flush=True)
+    du_pin=os.environ["ORAN_DU_PIN"]
+    du_id=os.environ["ORAN_DU_IMAGE_ID"]
+    if not re.fullmatch(r"oaisoftwarealliance/oai-gnb@sha256:[0-9a-f]{64}",du_pin) or not re.fullmatch(r"sha256:[0-9a-f]{64}",du_id):
+        raise RuntimeError("Invalid w50 DU image provenance")
+    du_image=json.loads(k.sh("docker","image","inspect",W50_DU))[0]
+    if du_image["Id"]!=du_id or du_pin not in du_image.get("RepoDigests",[]):
+        raise RuntimeError("Unexpected w50 DU image")
+    if json.loads(k.sh("docker","exec","oran-ci-control-plane","crictl","inspecti",W50_DU))["status"]["id"]!=du_id:
+        raise RuntimeError("w50 DU kind image identity mismatch")
+    print("OAI_W50_DU_IMAGE_PROOF="+json.dumps({"manifest":du_pin,"image_id":du_id}),flush=True)
     ue_pin=os.environ["ORAN_UE_PIN"]
     ue_id=os.environ["ORAN_UE_IMAGE_ID"]
     if not re.fullmatch(r"oaisoftwarealliance/oai-nr-ue@sha256:[0-9a-f]{64}",ue_pin) or not re.fullmatch(r"sha256:[0-9a-f]{64}",ue_id):
@@ -158,8 +170,10 @@ exit 1
                     k.wait_pod("oran-oai-"+role)
                     pod=k.pod_for("oran-oai-"+role)
                     statuses=pod["status"]["containerStatuses"]+pod["status"].get("initContainerStatuses",[])
-                    if len(statuses)!=2 or any(c["imageID"]!=W25_IMAGE_ID or c["restartCount"] for c in statuses):
-                        raise RuntimeError("w25 main/init image mismatch or restart "+role)
+                    expected_id=W25_IMAGE_ID if role=="cu" else du_id
+                    if len(statuses)!=2 or any(c["imageID"]!=expected_id or c["restartCount"] for c in statuses):
+                        raise RuntimeError("main/init image mismatch or restart "+role)
+                wait_log("oran-oai-du",re.compile(r"Version:.*3d5e648816bfeea5f7c05f3672fbf174b22c04d7"),labels[:4],60)
                 wait_log("oran-oai-cu",re.compile(r"DU 3584 .*sending F1 Setup Response",re.I),labels[:4],90)
                 du_ip=k.pod_for("oran-oai-du")["status"]["podIP"]
                 sim=frozen.SIM
@@ -172,6 +186,7 @@ exit 1
                 ue_status=k.pod_for("qualification-ue")["status"]["containerStatuses"][0]
                 if ue_status["imageID"]!=ue_id or ue_status["restartCount"]:
                     raise RuntimeError("w50 UE pod image mismatch or restart")
+                wait_log("qualification-ue",re.compile(r"Version:.*3d5e648816bfeea5f7c05f3672fbf174b22c04d7"),labels,60)
                 wait_log("qualification-ue",frozen.REG,labels,180)
                 wait_log("qualification-ue",frozen.PDU,labels,120)
                 # Open5GS installs the dedicated flow after initial session setup.
@@ -289,7 +304,7 @@ exit 1
         rule_installed=bool(re.search(rule_pattern,ue_log))
         diag={"mapping":mapping,"ngap":n2,"f1ap":f1proof,"n3_icmp":qfi_diag,
               "ue_dedicated_rule_observed":rule_installed,"ue_image":ue_pin,"ue_image_id":ue_id,
-              "reference_source":"3d5e648816bfeea5f7c05f3672fbf174b22c04d7"}
+              "du_image":du_pin,"du_image_id":du_id,"reference_source":"3d5e648816bfeea5f7c05f3672fbf174b22c04d7"}
         (out/"oran-k8s-oai-w25-multidrb-qfi-diagnostics.json").write_text(json.dumps(diag,indent=2)+"\n")
         print("OAI_MULTIDRB_QFI_DIAGNOSTICS="+json.dumps(diag),flush=True)
         if not rule_installed: raise RuntimeError("UE dedicated NAS QoS rule installation not observed")
@@ -326,13 +341,30 @@ exit 1
         images={l:k.pod_for(l)["status"]["containerStatuses"][0]["imageID"] for l in labels}
         for role in ("du","cu"): k.helm("uninstall","oran-oai-"+role,"--wait","--timeout","120s")
         k.kub("delete","namespace",ns,"--wait=true","--timeout=120s")
-        receipt={"status":"OAI_W25_SAME_SESSION_MULTI_DRB_KPM_PASS","source_sha":os.getenv("GITHUB_SHA"),
+        receipt={"status":"OAI_W25_CU_W50_DU_UE_SAME_SESSION_MULTI_DRB_KPM_PASS","source_sha":os.getenv("GITHUB_SHA"),
                  "setup":setup,"NAS_registration":True,"PDU_session":True,"UE_ipv4":True,"icmp":[4,4],
                  "G_PDU_counts":counts,"capture_sha256":hashlib.sha256(pcap.read_bytes()).hexdigest(),
-                 "image_ids":images,"cu_du_version":"2026.w25","cu_du_manifest_digest":W25_DIGEST,"cu_du_expected_image_id":W25_IMAGE_ID,"ue_version":"2026.w50 release image","ue_manifest":ue_pin,"ue_expected_image_id":ue_id,"ue_dedicated_rule_observed":rule_installed,"n3_qfi_diagnostics":qfi_diag,"KPM_latency_qualified":False,"live_RC":False,"multi_DRB":True,"multi_DRB_proof":multi,"default_flow_independent_traffic_qualified":False,"no_container_restarts":True,"cleanup":True,"E2":True,"KPM":True,"kpm_subscription_callbacks":subs,"kpm_indication_callbacks":inds,"active_ping":[48,48],"e2_wire":e2,"RIC_location":"Kubernetes Deployment via SCTP ClusterIP Service; separate xApp Job","RIC_pod":ric_proof,"OSM":False,"production_decision":"NO_GO"}
+                 "image_ids":images,"cu_version":"2026.w25","cu_manifest_digest":W25_DIGEST,"cu_expected_image_id":W25_IMAGE_ID,"du_version":"2026.w50","du_manifest":du_pin,"du_expected_image_id":du_id,"du_ue_reference_source":"3d5e648816bfeea5f7c05f3672fbf174b22c04d7","ue_version":"2026.w50 release image","ue_manifest":ue_pin,"ue_expected_image_id":ue_id,"ue_dedicated_rule_observed":rule_installed,"n3_qfi_diagnostics":qfi_diag,"KPM_latency_qualified":False,"live_RC":False,"multi_DRB":True,"multi_DRB_proof":multi,"default_flow_independent_traffic_qualified":False,"no_container_restarts":True,"cleanup":True,"E2":True,"KPM":True,"kpm_subscription_callbacks":subs,"kpm_indication_callbacks":inds,"active_ping":[48,48],"e2_wire":e2,"RIC_location":"Kubernetes Deployment via SCTP ClusterIP Service; separate xApp Job","RIC_pod":ric_proof,"OSM":False,"production_decision":"NO_GO"}
         (out/"oran-k8s-oai-w25-multidrb-receipt.json").write_text(json.dumps(receipt,indent=2)+"\n")
         print(json.dumps(receipt),flush=True)
     except Exception:
+        # Keep structured termination state; do not export pod specs or credentials.
+        try:
+            failure_pods=json.loads(k.kub("get","pods","-o","json"))
+            failure_status={}
+            for pod in failure_pods.get("items",[]):
+                status=pod.get("status",{})
+                rows=[]
+                for c in status.get("containerStatuses",[])+status.get("initContainerStatuses",[]):
+                    row={key:c.get(key) for key in ("name","imageID","restartCount","ready")}
+                    for key in ("state","lastState"):
+                        row[key]={kind:{field:details.get(field) for field in ("reason","exitCode","signal","startedAt","finishedAt") if field in details} for kind,details in c.get(key,{}).items()}
+                    rows.append(row)
+                failure_status[pod["metadata"]["name"]]={"phase":status.get("phase"),"containers":rows}
+            (out/"oran-k8s-oai-w25-multidrb-failure-status.json").write_text(json.dumps(failure_status,indent=2)+"\n")
+            print("OAI_MULTIDRB_FAILURE_STATUS="+json.dumps(failure_status),flush=True)
+        except Exception as diag_error:
+            print("Failure status collection failed: "+type(diag_error).__name__,flush=True)
         print(k.kub("get","pods,svc,endpoints","-o","wide",check=False),flush=True)
         for l in labels:
             raw=k.kub("logs","deployment/"+l,"--tail=80",check=False)

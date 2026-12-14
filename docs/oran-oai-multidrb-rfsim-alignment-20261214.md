@@ -1,0 +1,5 @@
+# Stage 28C3C — RFsim wire format alignment
+
+Run 49216124187 passed w50 UE image and feature checks. UE reported source 3d5e648816bfeea5f7c05f3672fbf174b22c04d7, established RFsim TCP to DU, then interpreted an antenna count of 30720 and restarted before NAS registration. Offline run 49216124119 passed.
+
+Upstream OAI w25 radio/COMMON/common_lib.h defines samplesBlockHeader_t with a uint64_t beam_map (32 bytes on x86_64). w50 removes that member (24 bytes) and radio/rfsimulator/simulator.cpp sends separate float gains per antenna before IQ samples. The mismatched stream framing explains the invalid antenna count. Align DU and UE at w50 while retaining the pinned w25 CU for later SDAP RC work. Mixed-version F1AP, E2 and KPM must be demonstrated, not assumed. Pin the observed UE digest and image ID; resolve the official DU tag once, retain its digest and binary hashes, and require the expected source revision in DU and UE startup logs. Preserve all existing signaling, QoS, ping, KPM and zero-restart gates. Retain container termination status on failure. No host, main or canonical Helm modifications. Production NO_GO.

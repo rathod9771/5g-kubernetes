@@ -1,4 +1,4 @@
-name: O-RAN OAI w25 same-session multi-DRB and dedicated QoS flow qualification
+name: O-RAN OAI w25 CU w50 DU-UE multi-DRB QoS qualification
 on:
   push:
     branches: [experiment/oran-conformance-20261210]
@@ -59,15 +59,14 @@ jobs:
           docker pull "$CORE_PIN"
           docker tag "$CORE_PIN" "$CORE_LOCAL"
           test "$(docker image inspect "$CORE_PIN" --format '{{.Id}}')" = "$(docker image inspect "$CORE_LOCAL" --format '{{.Id}}')"
-          # Resolve the official w50 release once and record its immutable digest.
-          UE_TAG=oaisoftwarealliance/oai-nr-ue:2026.w50
-          docker pull "$UE_TAG"
-          UE_PIN="$(docker image inspect "$UE_TAG" --format '{{range .RepoDigests}}{{println .}}{{end}}' | grep -E '^oaisoftwarealliance/oai-nr-ue@sha256:[0-9a-f]{64}$')"
-          test "$(printf '%s\n' "$UE_PIN" | wc -l)" -eq 1
-          UE_ID="$(docker image inspect "$UE_TAG" --format '{{.Id}}')"
+          # Pin the exact w50 UE image verified in run 49216124187.
+          UE_PIN=oaisoftwarealliance/oai-nr-ue@sha256:88e2b97ef4d0e5f32e77dbaba85e0f50e7abed4aae218f5fb747127d087051d2
+          docker pull "$UE_PIN"
+          UE_ID="$(docker image inspect "$UE_PIN" --format '{{.Id}}')"
+          test "$UE_ID" = "sha256:f16aebd3e0d3a187f59c23771f0756807602ce530d0c5d8b7d722c3ae09d5a05"
           printf '%s\n' "ORAN_UE_PIN=$UE_PIN" "ORAN_UE_IMAGE_ID=$UE_ID" >> "$GITHUB_ENV"
           printf '%s\n' "ue_release=2026.w50" "ue_reference_source=3d5e648816bfeea5f7c05f3672fbf174b22c04d7" "ue_resolved_image=$UE_PIN" "ue_image_id=$UE_ID" >> "$RUNNER_TEMP/oran-k8s-image-proof.txt"
-          ue_tmp="$(docker create "$UE_TAG")"
+          ue_tmp="$(docker create "$UE_PIN")"
           trap 'docker rm -f "$ue_tmp" >/dev/null 2>&1 || true' EXIT
           docker cp "$ue_tmp:/opt/oai-nr-ue/bin/nr-uesoftmodem" "$RUNNER_TEMP/nr-uesoftmodem-w50"
           strings "$RUNNER_TEMP/nr-uesoftmodem-w50" > "$RUNNER_TEMP/nr-uesoftmodem-w50.strings"
@@ -91,7 +90,20 @@ jobs:
           docker tag "$W25_PIN" "$W25_LOCAL"
           docker run --rm --network none --entrypoint /bin/sh "$W25_LOCAL" -ec 'test -x /opt/oai-gnb/bin/nr-softmodem; test -s /usr/local/lib/flexric/libkpm_sm.so; test -s /usr/local/lib/flexric/librc_sm.so; sha256sum /opt/oai-gnb/bin/nr-softmodem /usr/local/lib/flexric/libkpm_sm.so /usr/local/lib/flexric/librc_sm.so' >> "$RUNNER_TEMP/oran-k8s-image-proof.txt"
           printf '%s %s\n' "$W25_PIN" "sha256:baba005b4e05570353bbfa8e765667c8b3d735f002d5e430a82db19dd53124c9" >> "$RUNNER_TEMP/oran-k8s-image-proof.txt"
-          for image in "$W25_LOCAL" "$CORE_LOCAL" localhost/oran-ci/oai-nr-ue:frozen localhost/oran-ci/mongo:6-frozen; do
+          # RFsim wire protocol changed between w25 and w50. Match DU to UE.
+          DU_TAG=oaisoftwarealliance/oai-gnb:2026.w50
+          DU_LOCAL=localhost/oran-ci/oai-gnb:w50-du
+          docker pull "$DU_TAG"
+          DU_PIN="$(docker image inspect "$DU_TAG" --format '{{range .RepoDigests}}{{println .}}{{end}}' | grep -E '^oaisoftwarealliance/oai-gnb@sha256:[0-9a-f]{64}$')"
+          test "$(printf '%s\n' "$DU_PIN" | wc -l)" -eq 1
+          DU_ID="$(docker image inspect "$DU_TAG" --format '{{.Id}}')"
+          docker pull "$DU_PIN"
+          test "$(docker image inspect "$DU_PIN" --format '{{.Id}}')" = "$DU_ID"
+          docker tag "$DU_PIN" "$DU_LOCAL"
+          docker run --rm --network none --entrypoint /bin/sh "$DU_LOCAL" -ec 'test -x /opt/oai-gnb/bin/nr-softmodem; test -s /usr/local/lib/librfsimulator.so; test -s /usr/local/lib/flexric/libkpm_sm.so; test -s /usr/local/lib/flexric/librc_sm.so; sha256sum /opt/oai-gnb/bin/nr-softmodem /usr/local/lib/librfsimulator.so /usr/local/lib/flexric/libkpm_sm.so /usr/local/lib/flexric/librc_sm.so' >> "$RUNNER_TEMP/oran-k8s-image-proof.txt"
+          printf '%s\n' "ORAN_DU_PIN=$DU_PIN" "ORAN_DU_IMAGE_ID=$DU_ID" >> "$GITHUB_ENV"
+          printf '%s\n' "du_release=2026.w50" "du_reference_source=3d5e648816bfeea5f7c05f3672fbf174b22c04d7" "du_resolved_image=$DU_PIN" "du_image_id=$DU_ID" >> "$RUNNER_TEMP/oran-k8s-image-proof.txt"
+          for image in "$W25_LOCAL" "$DU_LOCAL" "$CORE_LOCAL" localhost/oran-ci/oai-nr-ue:frozen localhost/oran-ci/mongo:6-frozen; do
             kind load docker-image "$image" --name oran-ci
             expected="$(docker image inspect "$image" --format '{{.Id}}')"
             actual="$(docker exec oran-ci-control-plane crictl inspecti "$image" | python3 -c 'import json,sys; print(json.load(sys.stdin)["status"]["id"])')"
@@ -149,6 +161,7 @@ jobs:
           path: |
             ${{ runner.temp }}/oran-k8s-oai-w25-multidrb-receipt.json
             ${{ runner.temp }}/oran-k8s-oai-w25-multidrb-qfi-diagnostics.json
+            ${{ runner.temp }}/oran-k8s-oai-w25-multidrb-failure-status.json
             ${{ runner.temp }}/oran-k8s-image-proof.txt
             ${{ runner.temp }}/oran-ue-evidence/source-pins.txt
           if-no-files-found: warn
