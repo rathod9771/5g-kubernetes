@@ -6,6 +6,7 @@ on:
       - .github/workflows/oran-k8s-oai-w25-multidrb.yml
       - scripts/experiments/oran_k8s_oai_w25_multidrb.py
       - scripts/experiments/oran_oai_multidrb_evidence.py
+      - scripts/experiments/oran_oai_direct_nrf.py
       - scripts/experiments/oran_oai_w25_preserve_nssai.py
       - scripts/experiments/oran_oai_w25_build_patched_cu.sh
       - scripts/experiments/oran_oai_w25_cu_builder.Dockerfile
@@ -40,6 +41,7 @@ jobs:
         run: |
           bash -n scripts/experiments/oran_k8s_ric_image.sh scripts/experiments/oran_oai_w25_build_patched_cu.sh
           python3 scripts/experiments/oran_oai_w25_preserve_nssai.py --self-test
+          python3 scripts/experiments/oran_oai_direct_nrf.py --self-test
           python3 scripts/experiments/oran_oai_multidrb_evidence.py
           python3 scripts/experiments/oran_rc_wire_identity.py self-test
           python3 -m py_compile scripts/experiments/oran_k8s_ric_service.py scripts/experiments/oran_k8s_ric_pod.py scripts/experiments/oran_k8s_oai_w25_multidrb.py scripts/experiments/oran_k8s_ric_kpm_resource.py
@@ -168,6 +170,7 @@ jobs:
             ${{ runner.temp }}/oran-k8s-image-proof.txt
             ${{ runner.temp }}/oran-w25-cu-build-proof.txt
             ${{ runner.temp }}/oran-k8s-oai-w25-multidrb-core-health.json
+            ${{ runner.temp }}/oran-k8s-oai-w25-multidrb-sbi-routing.json
             ${{ runner.temp }}/oran-w25-cu-nssai.patch
             ${{ runner.temp }}/oran-k8s-oai-w25-multidrb-e2-diagnostics.json
             ${{ runner.temp }}/oran-ue-evidence/source-pins.txt

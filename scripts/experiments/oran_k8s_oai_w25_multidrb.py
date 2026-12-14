@@ -12,6 +12,7 @@ import time
 import yaml
 import oran_k8s_oai_signaling as k
 from oran_oai_one_ue import align_core_session
+from oran_oai_direct_nrf import configure_direct_nrf, SBI_NFS
 import oran_k8s_ric_service as rp
 from oran_oai_multidrb_evidence import policy, assignments, registry_check, ordered, QFI
 from oran_rc_wire_identity import preflight, identity_query, unique_alias_pair, complete_snapshot
@@ -92,6 +93,29 @@ def core_health(out, phase, require=True):
         raise RuntimeError("Core process/listener health failed: "+phase)
     return snapshot
 
+def wait_core_registration(out, timeout=60):
+    # Verify direct NRF registrations and PFCP association before attaching the UE.
+    deadline=time.monotonic()+timeout
+    while time.monotonic()<deadline:
+        result=core_exec("/bin/sh","-c", "for nf in ausf udm udr nssf pcf bsf smf amf; do "
+            "if grep -q 'NF registered \\[Heartbeat:' /tmp/stage4k-log/$nf.log; then echo REG:$nf; fi; done; "
+            "if grep -q 'PFCP associated' /tmp/stage4k-log/smf.log; then echo PFCP:associated; fi")
+        registered=set(re.findall(r"^REG:(\w+)$",result.stdout,re.M))
+        if result.returncode==0 and registered==set(SBI_NFS) and "PFCP:associated" in result.stdout:
+            proof={"registered":sorted(registered),"pfcp_associated":True,"routing":"direct_nrf"}
+            print("OAI_CORE_REGISTRATION="+json.dumps(proof),flush=True)
+            return proof
+        time.sleep(2)
+    raise RuntimeError("Direct NRF registration or PFCP readiness incomplete")
+
+def require_core_session_signaling():
+    # Fail on the actual service error rather than waiting for an impossible TUN.
+    result=core_exec("/bin/sh","-c","grep -E 'create_sm_context failed|HTTP response error \\[400\\]|Failed to connect to 127\\.0\\.0\\.14 port 80' /tmp/stage4k-log/amf.log /tmp/stage4k-log/smf.log /tmp/stage4k-log/scp.log || test $? -eq 1")
+    if result.returncode!=0:
+        raise RuntimeError("Core session signaling check unavailable")
+    if result.stdout.strip():
+        raise RuntimeError("Core SBI session signaling failure; see per-NF diagnostics")
+
 def wait_session_ipv4(peers, timeout, out):
     # w50 NAS has several dispatch paths into handle_pdu_session_accept;
     # not all print the legacy Accept string. Verify the actual NAS-created
@@ -100,6 +124,7 @@ def wait_session_ipv4(peers, timeout, out):
     while time.monotonic()<deadline:
         k.demand(peers)
         core_health(out,"session_poll")
+        require_core_session_signaling()
         cu_log=k.kub("logs","deployment/oran-oai-cu",check=False)
         if "Received SCTP SHUTDOWN EVENT" in cu_log or "NGAP_DEREGISTERED_GNB_IND" in cu_log:
             raise RuntimeError("AMF SCTP association lost before UE session qualification")
@@ -198,6 +223,9 @@ def main():
         k.sh(sys.executable,str(BASELINE/"core_config.py"),"--directory",str(config),
              "--core-ip","POD_IP","--mongo-ip",mongo_ip)
         align_core_session(config)
+        sbi_proof=configure_direct_nrf(config)
+        (out/"oran-k8s-oai-w25-multidrb-sbi-routing.json").write_text(json.dumps(sbi_proof,indent=2)+"\n")
+        print("OAI_CORE_SBI_ROUTING="+json.dumps(sbi_proof),flush=True)
         nfs=CORE_NFS
         cfg={nf+".yaml":(config/(nf+".yaml")).read_text() for nf in nfs}
         cfg["start.sh"]="""set -euo pipefail
@@ -246,6 +274,7 @@ exit 1
         else: raise RuntimeError("Not all eleven core processes present")
         time.sleep(4)
         core_health(out,"core_startup")
+        core_registration=wait_core_registration(out)
         pid=k.sh("docker","inspect","--format","{{.State.Pid}}","oran-ci-control-plane").strip()
         if not pid.isdecimal() or int(pid)<=1: raise RuntimeError("Invalid kind PID")
         node_ns=k.sh("sudo","-n","stat","-Lc","%i","/proc/"+pid+"/ns/net").strip()
@@ -271,6 +300,7 @@ exit 1
                 wait_log("oran-oai-du",re.compile(r"Version:.*3d5e648816bfeea5f7c05f3672fbf174b22c04d7"),labels[:4],60)
                 wait_log("oran-oai-cu",re.compile(r"DU 3584 .*sending F1 Setup Response",re.I),labels[:4],90)
                 core_health(out,"before_ue_start")
+                core_registration=wait_core_registration(out)
                 du_ip=k.pod_for("oran-oai-du")["status"]["podIP"]
                 sim=frozen.SIM
                 conf='uicc0 = { imsi = "'+sim["imsi"]+'"; key = "'+sim["key"]+'"; opc = "'+sim["opc"]+'"; pdu_sessions = ({ dnn = "internet"; nssai_sst = 1; nssai_sd = 0x010203; ifname = "oaitun_ue1"; }); };\n'
@@ -336,6 +366,7 @@ exit 1
         rp.check(ric_proof)
         k.demand(labels)
         core_health(out,"after_kpm_traffic")
+        require_core_session_signaling()
         ips={label:k.pod_for(label)["status"]["podIP"] for label in labels}
         cu=ips["oran-oai-cu"];du=ips["oran-oai-du"];core=ips["qualification-core"]
         def frames(expr):
@@ -447,7 +478,7 @@ exit 1
         for role in ("du","cu"): k.helm("uninstall","oran-oai-"+role,"--wait","--timeout","120s")
         k.kub("delete","namespace",ns,"--wait=true","--timeout=120s")
         receipt={"status":"OAI_W25_CU_W50_DU_UE_SAME_SESSION_MULTI_DRB_KPM_PASS","source_sha":os.getenv("GITHUB_SHA"),
-                 "setup":setup,"NAS_registration":True,"PDU_session":True,"UE_ipv4":True,"ue_session_proof":session_proof,"icmp":[4,4],
+                 "setup":setup,"NAS_registration":True,"PDU_session":True,"UE_ipv4":True,"ue_session_proof":session_proof,"core_sbi_routing":sbi_proof,"core_registration":core_registration,"icmp":[4,4],
                  "G_PDU_counts":counts,"capture_sha256":hashlib.sha256(pcap.read_bytes()).hexdigest(),
                  "image_ids":images,"cu_version":"2026.w25 locally rebuilt with S-NSSAI preservation","cu_reference_source":"31eb466a7d598a7f0a8850b0a7405dca16290b9a","cu_base_manifest_digest":W25_DIGEST,"cu_base_image_id":W25_IMAGE_ID,"cu_expected_image_id":cu_id,"cu_binary_sha256":cu_binary,"cu_session_nssai_preserved":True,"du_version":"2026.w50","du_manifest":du_pin,"du_expected_image_id":du_id,"du_ue_reference_source":"3d5e648816bfeea5f7c05f3672fbf174b22c04d7","ue_version":"2026.w50 release image","ue_manifest":ue_pin,"ue_expected_image_id":ue_id,"ue_dedicated_rule_observed":rule_installed,"n3_qfi_diagnostics":qfi_diag,"KPM_latency_qualified":False,"live_RC":False,"multi_DRB":True,"multi_DRB_proof":multi,"default_flow_independent_traffic_qualified":False,"no_container_restarts":True,"cleanup":True,"E2":True,"KPM":True,"kpm_subscription_callbacks":subs,"kpm_indication_callbacks":inds,"active_ping":[48,48],"e2_wire":e2,"RIC_location":"Kubernetes Deployment via SCTP ClusterIP Service; separate xApp Job","RIC_pod":ric_proof,"OSM":False,"production_decision":"NO_GO"}
         (out/"oran-k8s-oai-w25-multidrb-receipt.json").write_text(json.dumps(receipt,indent=2)+"\n")
