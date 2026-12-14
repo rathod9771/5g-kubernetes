@@ -122,11 +122,15 @@ def _hypotheses(scenario, facts):
             'NODE_UNAVAILABLE', 'INVESTIGATE_NODE_FIRST', 'A')
         add(pod_bad and node_ok and facts.get('container_terminated_reason') == 'OOMKilled',
             'CU_OOMKILLED', 'INVESTIGATE_CU_MEMORY_BEFORE_RESTORE', 'C')
+        add(pod_bad and node_ok and facts.get('container_waiting_reason') == 'CrashLoopBackOff'
+            and facts.get('container_terminated_reason') != 'OOMKilled',
+            'CU_CRASH_LOOP', 'INVESTIGATE_CU_CRASH_LOOP', 'A')
         add(pod_bad and node_ok and _tri(facts.get('application_config_error')),
             'CU_CONFIGURATION_FAILURE', 'INVESTIGATE_CU_CONFIG', 'A')
         add(pod_bad and node_ok and _tri(facts.get('process_exit_observed'))
             and _false(facts.get('f1_association')) and _false(facts.get('ngap_association'))
-            and facts.get('container_terminated_reason') is None,
+            and facts.get('container_terminated_reason') is None
+            and facts.get('container_waiting_reason') != 'CrashLoopBackOff',
             'CU_PROCESS_EXIT', 'REVIEW_TARGETED_CU_RESTORE', 'C')
 
     elif scenario == 'amf_unavailable':
