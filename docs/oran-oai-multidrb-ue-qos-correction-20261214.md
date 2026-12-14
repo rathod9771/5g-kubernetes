@@ -1,0 +1,5 @@
+# Stage 28C3B: UE QoS rule correction
+
+Run 49106952702 at ce268aa failed the dedicated-QFI UL gate after CU mapped UE 1/session 1 to DRB 1/QFI 1 and DRB 2/QFI 2. NGAP and F1AP procedures and RRC completion succeeded. Offline run 49106952562 passed.
+
+Upstream OAI w13 and w25 NAS source lacks the PDU Session Modification Command handler and UL packet-filter matching. OAI 2026.w50 reference source 3d5e648816bfeea5f7c05f3672fbf174b22c04d7 implements both. Use the official w50 UE release, resolve its digest once on the disposable runner, verify executable feature strings and record executable SHA256 and image IDs. The tag/source correspondence is not independently established by feature strings. Keep w25 CU/DU, Core, synthetic policy, RIC and existing gates unchanged. Require observed NAS installation of the dedicated rule and dedicated-QFI ICMP in both N3 directions. Retain per-direction default/dedicated/missing-QFI counts even on a QFI gate failure. No production readiness or live RC claim follows. No main, HP, Dell or canonical Helm changes.

@@ -62,6 +62,15 @@ def main():
     loaded=json.loads(k.sh("docker","exec","oran-ci-control-plane","crictl","inspecti",W25))["status"]["id"]
     if loaded!=W25_IMAGE_ID: raise RuntimeError("w25 kind image identity mismatch")
     print("OAI_W25_IMAGE_PROOF="+json.dumps({"manifest":W25_DIGEST,"image_id":loaded}),flush=True)
+    ue_pin=os.environ["ORAN_UE_PIN"]
+    ue_id=os.environ["ORAN_UE_IMAGE_ID"]
+    if not re.fullmatch(r"oaisoftwarealliance/oai-nr-ue@sha256:[0-9a-f]{64}",ue_pin) or not re.fullmatch(r"sha256:[0-9a-f]{64}",ue_id):
+        raise RuntimeError("Invalid UE image provenance")
+    ue_image=json.loads(k.sh("docker","image","inspect",UE))[0]
+    if ue_image["Id"]!=ue_id or ue_pin not in ue_image.get("RepoDigests",[]):
+        raise RuntimeError("Unexpected w50 UE image")
+    if json.loads(k.sh("docker","exec","oran-ci-control-plane","crictl","inspecti",UE))["status"]["id"]!=ue_id:
+        raise RuntimeError("w50 UE kind image identity mismatch")
     sys.path.insert(0,str(BASELINE))
     import run_ue_registration as frozen
     registry_check(k.sh("tshark","-G","fields"))
@@ -154,12 +163,15 @@ exit 1
                 wait_log("oran-oai-cu",re.compile(r"DU 3584 .*sending F1 Setup Response",re.I),labels[:4],90)
                 du_ip=k.pod_for("oran-oai-du")["status"]["podIP"]
                 sim=frozen.SIM
-                conf='uicc0 = { imsi = "'+sim["imsi"]+'"; key = "'+sim["key"]+'"; opc = "'+sim["opc"]+'"; pdu_sessions = ({ dnn = "internet"; nssai_sst = 1; nssai_sd = 0x010203; }); };\n'
+                conf='uicc0 = { imsi = "'+sim["imsi"]+'"; key = "'+sim["key"]+'"; opc = "'+sim["opc"]+'"; pdu_sessions = ({ dnn = "internet"; nssai_sst = 1; nssai_sd = 0x010203; ifname = "oaitun_ue1"; }); };\n'
                 secret("qualification-ue",{"ue.conf":conf})
                 deploy("qualification-ue",UE,["/opt/oai-nr-ue/bin/nr-uesoftmodem","-O","/input/ue.conf",
                     "--rfsim","-r","106","--numerology","1","--band","78","-C","3450720000","--ssb","516",
-                    "--rfsimulator.serveraddr",du_ip],volumes=[{"name":"ue-config","secret":{"secretName":"qualification-ue"}},tunvol],
+                    "--rfsimulator.[0].serveraddr",du_ip],volumes=[{"name":"ue-config","secret":{"secretName":"qualification-ue"}},tunvol],
                     mounts=[{"name":"ue-config","mountPath":"/input","readOnly":True},tunmount],privileged=True)
+                ue_status=k.pod_for("qualification-ue")["status"]["containerStatuses"][0]
+                if ue_status["imageID"]!=ue_id or ue_status["restartCount"]:
+                    raise RuntimeError("w50 UE pod image mismatch or restart")
                 wait_log("qualification-ue",frozen.REG,labels,180)
                 wait_log("qualification-ue",frozen.PDU,labels,120)
                 # Open5GS installs the dedicated flow after initial session setup.
@@ -264,10 +276,25 @@ exit 1
         # Independent N3 QFI evidence for actual dedicated-flow ICMP traffic.
         q=dedicated["qfi"]
         user_plane={}
+        qfi_diag={}
         for direction,src,dst in (("UL",cu,core),("DL",core,cu)):
-            observed=frames(f"gtp.message==255 && udp.dstport==2152 && ip.src=={src} && ip.dst=={dst} && {QFI}=={q} && icmp")
-            if not observed: raise RuntimeError("No dedicated-QFI N3 ICMP "+direction)
+            base=f"gtp.message==255 && udp.dstport==2152 && ip.src=={src} && ip.dst=={dst} && icmp"
+            observed=frames(base+f" && {QFI}=={q}")
             user_plane[direction]=len(observed)
+            qfi_diag[direction]={"icmp_total":len(frames(base)),
+                "default_qfi":len(frames(base+f" && {QFI}=={default['qfi']}")),
+                "dedicated_qfi":len(observed),"without_qfi":len(frames(base+f" && !{QFI}"))}
+        ue_log=k.kub("logs","deployment/qualification-ue")
+        rule_pattern=rf"PDU session {mapping['session']}: CREATE new QoS rule \d+ with QFI {q}\b"
+        rule_installed=bool(re.search(rule_pattern,ue_log))
+        diag={"mapping":mapping,"ngap":n2,"f1ap":f1proof,"n3_icmp":qfi_diag,
+              "ue_dedicated_rule_observed":rule_installed,"ue_image":ue_pin,"ue_image_id":ue_id,
+              "reference_source":"3d5e648816bfeea5f7c05f3672fbf174b22c04d7"}
+        (out/"oran-k8s-oai-w25-multidrb-qfi-diagnostics.json").write_text(json.dumps(diag,indent=2)+"\n")
+        print("OAI_MULTIDRB_QFI_DIAGNOSTICS="+json.dumps(diag),flush=True)
+        if not rule_installed: raise RuntimeError("UE dedicated NAS QoS rule installation not observed")
+        for direction,count in user_plane.items():
+            if not count: raise RuntimeError("No dedicated-QFI N3 ICMP "+direction)
         multi={"mapping":mapping,"wire_f1_ue_pair":pair,"ngap":n2,"f1ap":f1proof,"dedicated_qfi_icmp":user_plane}
         print("OAI_MULTIDRB_WIRE_PROOF="+json.dumps(multi),flush=True)
         def field(name):
@@ -302,7 +329,7 @@ exit 1
         receipt={"status":"OAI_W25_SAME_SESSION_MULTI_DRB_KPM_PASS","source_sha":os.getenv("GITHUB_SHA"),
                  "setup":setup,"NAS_registration":True,"PDU_session":True,"UE_ipv4":True,"icmp":[4,4],
                  "G_PDU_counts":counts,"capture_sha256":hashlib.sha256(pcap.read_bytes()).hexdigest(),
-                 "image_ids":images,"cu_du_version":"2026.w25","cu_du_manifest_digest":W25_DIGEST,"cu_du_expected_image_id":W25_IMAGE_ID,"ue_version":"2026.w13 frozen image","KPM_latency_qualified":False,"live_RC":False,"multi_DRB":True,"multi_DRB_proof":multi,"default_flow_independent_traffic_qualified":False,"no_container_restarts":True,"cleanup":True,"E2":True,"KPM":True,"kpm_subscription_callbacks":subs,"kpm_indication_callbacks":inds,"active_ping":[48,48],"e2_wire":e2,"RIC_location":"Kubernetes Deployment via SCTP ClusterIP Service; separate xApp Job","RIC_pod":ric_proof,"OSM":False,"production_decision":"NO_GO"}
+                 "image_ids":images,"cu_du_version":"2026.w25","cu_du_manifest_digest":W25_DIGEST,"cu_du_expected_image_id":W25_IMAGE_ID,"ue_version":"2026.w50 release image","ue_manifest":ue_pin,"ue_expected_image_id":ue_id,"ue_dedicated_rule_observed":rule_installed,"n3_qfi_diagnostics":qfi_diag,"KPM_latency_qualified":False,"live_RC":False,"multi_DRB":True,"multi_DRB_proof":multi,"default_flow_independent_traffic_qualified":False,"no_container_restarts":True,"cleanup":True,"E2":True,"KPM":True,"kpm_subscription_callbacks":subs,"kpm_indication_callbacks":inds,"active_ping":[48,48],"e2_wire":e2,"RIC_location":"Kubernetes Deployment via SCTP ClusterIP Service; separate xApp Job","RIC_pod":ric_proof,"OSM":False,"production_decision":"NO_GO"}
         (out/"oran-k8s-oai-w25-multidrb-receipt.json").write_text(json.dumps(receipt,indent=2)+"\n")
         print(json.dumps(receipt),flush=True)
     except Exception:

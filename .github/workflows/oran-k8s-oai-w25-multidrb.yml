@@ -59,7 +59,24 @@ jobs:
           docker pull "$CORE_PIN"
           docker tag "$CORE_PIN" "$CORE_LOCAL"
           test "$(docker image inspect "$CORE_PIN" --format '{{.Id}}')" = "$(docker image inspect "$CORE_LOCAL" --format '{{.Id}}')"
-          UE_PIN=oaisoftwarealliance/oai-nr-ue@sha256:e4e1b50b83c167128996e0b3e2d2dd3ebfe10fb823da1a1314e3978edd87365f
+          # Resolve the official w50 release once and record its immutable digest.
+          UE_TAG=oaisoftwarealliance/oai-nr-ue:2026.w50
+          docker pull "$UE_TAG"
+          UE_PIN="$(docker image inspect "$UE_TAG" --format '{{range .RepoDigests}}{{println .}}{{end}}' | grep -E '^oaisoftwarealliance/oai-nr-ue@sha256:[0-9a-f]{64}$')"
+          test "$(printf '%s\n' "$UE_PIN" | wc -l)" -eq 1
+          UE_ID="$(docker image inspect "$UE_TAG" --format '{{.Id}}')"
+          printf '%s\n' "ORAN_UE_PIN=$UE_PIN" "ORAN_UE_IMAGE_ID=$UE_ID" >> "$GITHUB_ENV"
+          printf '%s\n' "ue_release=2026.w50" "ue_reference_source=3d5e648816bfeea5f7c05f3672fbf174b22c04d7" "ue_resolved_image=$UE_PIN" "ue_image_id=$UE_ID" >> "$RUNNER_TEMP/oran-k8s-image-proof.txt"
+          ue_tmp="$(docker create "$UE_TAG")"
+          trap 'docker rm -f "$ue_tmp" >/dev/null 2>&1 || true' EXIT
+          docker cp "$ue_tmp:/opt/oai-nr-ue/bin/nr-uesoftmodem" "$RUNNER_TEMP/nr-uesoftmodem-w50"
+          strings "$RUNNER_TEMP/nr-uesoftmodem-w50" > "$RUNNER_TEMP/nr-uesoftmodem-w50.strings"
+          grep -F 'CREATE new QoS rule' "$RUNNER_TEMP/nr-uesoftmodem-w50.strings"
+          grep -F 'UL packet matched QFI' "$RUNNER_TEMP/nr-uesoftmodem-w50.strings"
+          sha256sum "$RUNNER_TEMP/nr-uesoftmodem-w50" >> "$RUNNER_TEMP/oran-k8s-image-proof.txt"
+          docker rm "$ue_tmp"
+          trap - EXIT
+          rm -f "$RUNNER_TEMP/nr-uesoftmodem-w50" "$RUNNER_TEMP/nr-uesoftmodem-w50.strings"
           MONGO_PIN=docker.io/library/mongo@sha256:8b6d8f5bbedb25cb73517b65cf99f13aeb75ad5b157a56c479287a840bbad3ac
           docker pull "$UE_PIN"
           docker pull "$MONGO_PIN"
@@ -131,6 +148,7 @@ jobs:
           name: oran-k8s-oai-w25-multidrb-${{ github.run_id }}
           path: |
             ${{ runner.temp }}/oran-k8s-oai-w25-multidrb-receipt.json
+            ${{ runner.temp }}/oran-k8s-oai-w25-multidrb-qfi-diagnostics.json
             ${{ runner.temp }}/oran-k8s-image-proof.txt
             ${{ runner.temp }}/oran-ue-evidence/source-pins.txt
           if-no-files-found: warn
