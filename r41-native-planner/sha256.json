@@ -18,6 +18,7 @@
   "scripts/assurance/l3_r41_3a_container_evidence.py": "d8c7f72022784cf4359144ebf703a58447a3330a6f45654eb73ba8da6eb61376",
   "scripts/assurance/l3_r41_3b_transport_evidence.py": "c2152f8f2035a12096167a3a5015f77261fa7e2724c47d2ba65b98ce14735ff1",
   "scripts/assurance/l3_r41_4_recovery_decisions.py": "1f6e9d6e2d55d1e87fa05336049a241d17dbbcc654ee93d85a32a8a2a791266f",
+  "scripts/assurance/l3_r41_five_f1_path.py": "3fa3dfcd8b65cfc804a62af51b27777408bfc6ae757954806a89552b8be06a6b",
   "scripts/assurance/l3_r41_five_recovery.py": "34b977974cd77f8c04920c7cce79083b6be8afceb6c933cac862a2b791a8626b",
   "scripts/assurance/l3_r41_five_safety.py": "6e5be437caf4449fab1d3c9c575b267426c95c104b7977e184337f6729577c49",
   "scripts/assurance/locking.py": "6d6a369371e448013d22a846c0bfbc16d0f8ab8f0c4b3772a5fc5a3af0bf65c2",
