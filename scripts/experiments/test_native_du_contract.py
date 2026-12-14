@@ -43,6 +43,29 @@ class Contract(unittest.TestCase):
         with self.assertRaises(RuntimeError):r.fault_event(p,'cluster',T,[])
     def test_pending_status(self):
         p=r.one(pods(),'srsran-du');p['status']['containerStatuses']=[];self.assertFalse(r.native_exit(p))
+    def test_transition_is_not_qualified(self):
+        p=r.one(pods(),'srsran-du');q=copy.deepcopy(p)
+        q['status']['containerStatuses'][0]['state']={'running':{}}
+        self.assertEqual(r.sample_gate(p,q,[]),'SECOND_DU_STATUS_NOT_CRASH_LOOP')
+        q=copy.deepcopy(p);q['status']['conditions']=[]
+        self.assertFalse(r.native_exit(q))
+        self.assertEqual(r.sample_gate(p,p,[({'local_port':38472},3)]),'F1_ROW_PRESENT')
+    def test_window_reset_requires_new_sixty_seconds(self):
+        with tempfile.TemporaryDirectory() as d:
+            now=[T];w=r.FaultWindow(d,load_catalog(),lambda:now[0]);p=pods();n=nodes()
+            def sample(t):
+                now[0]=t;return w.ingest(r.fault_event(r.one(p,'srsran-du'),'cluster',t,[]),p,n,t)[1]
+            self.assertFalse(sample(T));self.assertFalse(sample(T+30));first=w.journal
+            w.reset('SECOND_DU_STATUS_NOT_CRASH_LOOP')
+            self.assertFalse(sample(T+40));self.assertNotEqual(first,w.journal)
+            self.assertFalse(sample(T+70));self.assertTrue(sample(T+100));self.assertEqual(w.windows,2)
+            self.assertEqual(safety.read_snapshot(w.journal)['alarm'][0]['condition_since'],T+40)
+    def test_window_gap_starts_new_journal(self):
+        with tempfile.TemporaryDirectory() as d:
+            now=[T];w=r.FaultWindow(d,load_catalog(),lambda:now[0]);p=pods();n=nodes()
+            for t in (T,T+46):
+                now[0]=t;self.assertFalse(w.ingest(r.fault_event(r.one(p,'srsran-du'),'cluster',t,[]),p,n,t)[1])
+            self.assertEqual(w.first,T+46);self.assertEqual(w.windows,2)
     def test_engine_and_safety_path(self):
         with tempfile.TemporaryDirectory() as d,patch.object(five,'NS',r.NS),patch.object(five,'TARGETS',r.ROLES),patch.object(containers,'NS',r.NS),patch.object(containers,'TARGETS',r.ROLES):
             p=Path(d)/'journal.sqlite';now=[T-60];e=Engine(Store(p),load_catalog(),lambda:now[0]);e.control('OBSERVE_ONLY',emergency_stop=False)

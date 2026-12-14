@@ -25,7 +25,7 @@ RESEARCHER = ('scripts/telecom/', 'tests/test_telecom_', 'config/telecom/', 'doc
 # lifecycle, monitoring, docs, tests, workflows). Anything else is unknown.
 NON_PACKAGE_PREFIXES = ('docs/', 'tests/', 'ran-selector/', 'scripts/assurance/', 'scripts/installer/',
                         'scripts/experiments/', 'experiments/oai-ngap-2026w13/', 'experiments/oran-signaling/', 'monitoring/', 'layer3-autonomous/', 'deploy/', 'usrp-gnb/',
-                        '.github/')
+                        'r41-native-planner/', '.github/')
 NON_PACKAGE_FILES = frozenset((
     'scripts/layer3/install_local_protocol_observer.py', 'scripts/layer3/local_protocol_observer.py',
     'scripts/layer3/native_packet_export.py',

@@ -62,7 +62,7 @@ jobs:
             printf '%s %s\n' "$image" "$actual" >> "$RUNNER_TEMP/r41-native-image-proof.txt"
           done
       - name: Native DU fault, actual journal decision, supervised rollback
-        timeout-minutes: 15
+        timeout-minutes: 20
         run: python3 -u scripts/experiments/r41_five_native_du.py --run-isolated-native-du
       - name: Destroy disposable cluster
         if: always()

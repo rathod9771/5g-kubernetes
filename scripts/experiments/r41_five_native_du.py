@@ -71,7 +71,10 @@ def native_exit(p):
     if not rows:return False
     c=rows[0]
     term=c.get('lastState',{}).get('terminated') or c.get('state',{}).get('terminated') or {}
-    return not ready(p) and type(term.get('exitCode')) is int and term['exitCode']!=0 and c.get('state',{}).get('waiting',{}).get('reason')=='CrashLoopBackOff'
+    conditions=[x.get('status') for x in p['status'].get('conditions',[]) if x.get('type')=='Ready']
+    return (not p['metadata'].get('deletionTimestamp') and conditions==['False'] and c.get('ready') is False
+            and type(term.get('exitCode')) is int and term['exitCode']!=0
+            and c.get('state',{}).get('waiting',{}).get('reason')=='CrashLoopBackOff')
 
 
 def fault_event(p, cluster, at, cu_rows):
@@ -81,6 +84,44 @@ def fault_event(p, cluster, at, cu_rows):
     return {'alarm_type':'DUUnavailable','cluster':cluster,'namespace':NS,'resource':p['metadata']['name'],
             'service':RAN,'node':p['spec']['nodeName'],'timestamp':at,'source':'isolated-native-k8s-sctp',
             'observations':{'resource_uid':p['metadata']['uid'],'pod_ready':False,'f1_association':False}}
+
+
+
+class FaultWindow:
+    """Only uninterrupted qualified samples count; each interrupted window has its own journal."""
+    def __init__(self, directory, catalog, clock):
+        self.directory=Path(directory); self.catalog=catalog; self.clock=clock
+        self.first=None; self.prev=None; self.engine=None; self.journal=None; self.windows=0
+
+    def reset(self, reason):
+        if self.first is not None:
+            print('FAULT_WINDOW_RESET='+reason,flush=True)
+        self.first=self.prev=self.engine=self.journal=None
+
+    def ingest(self, event, pods, nodes, at):
+        from scripts.assurance.engine import Engine
+        from scripts.assurance.store import Store
+        require(event['timestamp']==at,'FAULT_SAMPLE_TIMESTAMP')
+        if self.prev is not None and not 1<=at-self.prev[2]<=min(45,self.catalog['DUUnavailable']['max_gap']):
+            self.reset('SAMPLE_GAP')
+        if self.first is None:
+            self.windows+=1
+            self.journal=self.directory/f'incident-window-{self.windows}.sqlite'
+            self.engine=Engine(Store(self.journal),self.catalog,self.clock)
+            self.engine.control('OBSERVE_ONLY',emergency_stop=False)
+            self.first=at
+        previous=self.prev
+        self.engine.ingest(event)
+        self.prev=(pods,nodes,at)
+        return previous, previous is not None and at-self.first>=self.catalog['DUUnavailable']['persistence']
+
+
+def sample_gate(before, after, rows):
+    if not native_exit(before):return 'FIRST_DU_STATUS_NOT_CRASH_LOOP'
+    if not native_exit(after):return 'SECOND_DU_STATUS_NOT_CRASH_LOOP'
+    if rows is None:return 'SCTP_TABLE_INVALID'
+    if any(r['local_port']==38472 for r,_ in rows):return 'F1_ROW_PRESENT'
+    return 'QUALIFIED'
 
 
 def wire_frames(native,pcap,proto,request,response,client,server,service):
@@ -176,17 +217,17 @@ def main():
         # Default RollingUpdate may preserve the healthy DU indefinitely; only in this disposable cluster.
         strategy=dep['spec']['strategy']
         native.kub('patch','deployment','srsran-du','--type=json','-p',json.dumps([{'op':'test','path':'/metadata/uid','value':uid},{'op':'test','path':'/spec/strategy','value':strategy},{'op':'replace','path':'/spec/strategy','value':{'type':'Recreate'}}]))
-        journal=td/'incident.sqlite'; engine=Engine(Store(journal),load_catalog(),time.time);engine.control('OBSERVE_ONLY',emergency_stop=False)
+        window=FaultWindow(td,load_catalog(),time.time)
         cluster=json.loads(native.sh('kubectl','--context',native.CTX,'get','namespace','kube-system','-o','json'))['metadata']['uid']
         patched=False
         try:
             patch_du(original,FAULT_COMMAND,uid);patched=True
-            start=time.monotonic(); fault_uid=None; first=None; prev=None; result=None
-            while time.monotonic()-start<260:
+            start=time.monotonic(); fault_uid=None; result=None
+            while time.monotonic()-start<420:
                 # Do not ingest until only the new failing pod remains.
                 p=pods(); du=[x for x in p['items'] if x['metadata'].get('labels',{}).get('app')=='srsran-du']
                 if len(du)!=1 or du[0]['metadata'].get('deletionTimestamp') or du[0]['metadata']['uid']==baseline_uid:
-                    time.sleep(5);continue
+                    window.reset('ROLE_ABSENT_OR_AMBIGUOUS');time.sleep(5);continue
                 d=du[0]
                 if fault_uid is None:
                     fault_uid=d['metadata']['uid'];label('srsran-du',RAN);time.sleep(2);continue
@@ -198,18 +239,18 @@ def main():
                 n=nodes(); q=pods(); at=time.time()
                 stable_core_cu(refs); dq=one(q,'srsran-du')
                 require(dq['metadata']['uid']==fault_uid,'FAULT_POD_DRIFT')
-                if not(native_exit(d) and native_exit(dq) and not any(r['local_port']==38472 for r,_ in rows)):
-                    # No fabricated continuity: stop if an actual good/ambiguous sample breaks the fault window.
-                    if first is not None:raise RuntimeError('FAULT_PERSISTENCE_INTERRUPTED')
-                    time.sleep(5);continue
-                event=fault_event(dq,cluster,at,rows);a=engine.ingest(event)
-                if first is None:first=at
-                if prev is not None and at-first>=load_catalog()['DUUnavailable']['persistence']:
+                gate=sample_gate(d,dq,rows)
+                print('FAULT_SAMPLE='+json.dumps({'gate':gate,'elapsed_seconds':round(time.monotonic()-start,1)}),flush=True)
+                if gate!='QUALIFIED':
+                    window.reset(gate);time.sleep(5);continue
+                event=fault_event(dq,cluster,at,rows)
+                prev,persistent=window.ingest(event,q,n,at)
+                if persistent:
                     evidence=five.current_evidence(prev[0],q,prev[1],n,prev[2],at,time.time())
-                    result=safety.review_with_safety(safety.read_snapshot(journal),evidence,now=time.time(),cluster=cluster,service=RAN,core_service=CORE_SERVICE,origin='LOCAL_READ_ONLY_COLLECTION')
+                    result=safety.review_with_safety(safety.read_snapshot(window.journal),evidence,now=time.time(),cluster=cluster,service=RAN,core_service=CORE_SERVICE,origin='LOCAL_READ_ONLY_COLLECTION')
                     ds=result['decisions'];require(len(ds)==1 and ds[0]['scenario']=='du_failure' and ds[0]['current_pod_bound'] and ds[0]['candidate_cause']=='DU_CRASH_LOOP' and ds[0]['proposed_action']=='INVESTIGATE_DU_CRASH_LOOP' and not ds[0]['safety_review']['execution_allowed'],'PLANNER_DU_DECISION_NOT_QUALIFIED')
                     break
-                prev=(q,n,at);time.sleep(10)
+                time.sleep(5)
             require(result is not None,'FAULT_PERSISTENCE_OR_DECISION_NOT_OBSERVED')
             print('NATIVE_DU_DECISION='+json.dumps(result['decisions'][0]),flush=True)
             with capture(native,restored,pid):
@@ -219,7 +260,7 @@ def main():
             d=native.pod_for('srsran-du');require(ready(d) and d['metadata']['uid'] not in (baseline_uid,fault_uid) and application(d,'du')['restartCount']==0,'RESTORATION_POD_NOT_STABLE')
             restore=wire_frames(native,restored,'f1ap','F1SetupRequest','F1SetupResponse',d['status']['podIP'],ips['srsran-cu'],cu_svc)
             # Existing incident refers to old failing UID; never clear it using replacement UID.
-            receipt.write_text(json.dumps({'status':'NATIVE_DU_CRASH_LOOP_DECISION_AND_SUPERVISED_SIGNALING_ROLLBACK_PASS','scenario':'du_failure','fault':'DELIBERATE_NATIVE_MISSING_CONFIG_STARTUP_FAILURE','source_sha':os.environ['GITHUB_SHA'],'planner_source_manifest_sha256':hashlib.sha256((STAGED/'sha256.json').read_bytes()).hexdigest(),'baseline':baseline,'fault_persistence_seconds':round(at-first,2),'planner_decision':result['decisions'][0],'restored_f1ap':restore,'core_cu_continuity':True,'replacement_uid_distinct':True,'new_du_restart_count':0,'rollback':'TEST_HARNESS_SUPERVISED_COMMAND_RESTORE_NOT_EXECUTOR','full_ue_cell_service_verified':False,'current_dell_incident_qualified':False,'production_execution_eligible':False,'recovery_executor':'DISABLED'},indent=2)+'\n')
+            receipt.write_text(json.dumps({'status':'NATIVE_DU_CRASH_LOOP_DECISION_AND_SUPERVISED_SIGNALING_ROLLBACK_PASS','scenario':'du_failure','fault':'DELIBERATE_NATIVE_MISSING_CONFIG_STARTUP_FAILURE','source_sha':os.environ['GITHUB_SHA'],'planner_source_manifest_sha256':hashlib.sha256((STAGED/'sha256.json').read_bytes()).hexdigest(),'baseline':baseline,'fault_persistence_seconds':round(at-window.first,2),'fault_windows_started':window.windows,'planner_decision':result['decisions'][0],'restored_f1ap':restore,'core_cu_continuity':True,'replacement_uid_distinct':True,'new_du_restart_count':0,'rollback':'TEST_HARNESS_SUPERVISED_COMMAND_RESTORE_NOT_EXECUTOR','full_ue_cell_service_verified':False,'current_dell_incident_qualified':False,'production_execution_eligible':False,'recovery_executor':'DISABLED'},indent=2)+'\n')
             print(receipt.read_text(),flush=True)
         finally:
             if patched:patch_du(FAULT_COMMAND,original,uid)
