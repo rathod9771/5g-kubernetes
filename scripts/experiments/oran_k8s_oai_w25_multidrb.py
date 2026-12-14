@@ -21,7 +21,8 @@ W25="localhost/oran-ci/oai-gnb:w25-pinned"
 W25_DIGEST="sha256:3ed04495f627aa631758ee5d522fe9895a0466402101f57eabc896fdf48f1cc0"
 W25_IMAGE_ID="sha256:baba005b4e05570353bbfa8e765667c8b3d735f002d5e430a82db19dd53124c9"
 W50_DU="localhost/oran-ci/oai-gnb:w50-du"
-k.CU=W25
+PATCHED_CU="localhost/oran-ci/oai-gnb:w25-nssai-preserved"
+k.CU=PATCHED_CU
 k.DU=W50_DU
 MONGO="localhost/oran-ci/mongo:6-frozen"
 UE="localhost/oran-ci/oai-nr-ue:frozen"
@@ -87,6 +88,18 @@ def main():
     loaded=json.loads(k.sh("docker","exec","oran-ci-control-plane","crictl","inspecti",W25))["status"]["id"]
     if loaded!=W25_IMAGE_ID: raise RuntimeError("w25 kind image identity mismatch")
     print("OAI_W25_IMAGE_PROOF="+json.dumps({"manifest":W25_DIGEST,"image_id":loaded}),flush=True)
+    cu_id=os.environ["ORAN_PATCHED_CU_IMAGE_ID"]
+    cu_binary=os.environ["ORAN_PATCHED_CU_BINARY_SHA"]
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}",cu_id) or not re.fullmatch(r"[0-9a-f]{64}",cu_binary):
+        raise RuntimeError("Invalid patched CU provenance")
+    patched=json.loads(k.sh("docker","image","inspect",PATCHED_CU))[0]
+    if patched["Id"]!=cu_id or cu_id==W25_IMAGE_ID:
+        raise RuntimeError("Patched CU image identity mismatch")
+    if json.loads(k.sh("docker","exec","oran-ci-control-plane","crictl","inspecti",PATCHED_CU))["status"]["id"]!=cu_id:
+        raise RuntimeError("Patched CU kind image mismatch")
+    binary_hash=k.sh("docker","run","--rm","--network","none","--entrypoint","sha256sum",PATCHED_CU,"/opt/oai-gnb/bin/nr-softmodem").split()[0]
+    if binary_hash!=cu_binary:
+        raise RuntimeError("Patched CU executable checksum mismatch")
     du_pin=os.environ["ORAN_DU_PIN"]
     du_id=os.environ["ORAN_DU_IMAGE_ID"]
     if not re.fullmatch(r"oaisoftwarealliance/oai-gnb@sha256:[0-9a-f]{64}",du_pin) or not re.fullmatch(r"sha256:[0-9a-f]{64}",du_id):
@@ -193,7 +206,7 @@ exit 1
                     k.wait_pod("oran-oai-"+role)
                     pod=k.pod_for("oran-oai-"+role)
                     statuses=pod["status"]["containerStatuses"]+pod["status"].get("initContainerStatuses",[])
-                    expected_id=W25_IMAGE_ID if role=="cu" else du_id
+                    expected_id=cu_id if role=="cu" else du_id
                     if len(statuses)!=2 or any(c["imageID"]!=expected_id or c["restartCount"] for c in statuses):
                         raise RuntimeError("main/init image mismatch or restart "+role)
                 wait_log("oran-oai-du",re.compile(r"Version:.*3d5e648816bfeea5f7c05f3672fbf174b22c04d7"),labels[:4],60)
@@ -225,6 +238,10 @@ exit 1
                     time.sleep(2)
                 else: raise RuntimeError("Timed out waiting for same-session distinct DRBs and RRC completion")
                 print("OAI_MULTIDRB_MAPPING="+json.dumps(mapping),flush=True)
+                # Source correction must execute for the actual modified session and slice.
+                preserved=rf"OAI_NSSAI_PRESERVED session={mapping['session']} sst=1 sd=010203\b"
+                wait_log("oran-oai-cu",re.compile(preserved),labels,60)
+                print("OAI_MULTIDRB_NSSAI_PRESERVATION_VERIFIED",flush=True)
                 tun=k.kub("exec","deployment/qualification-ue","--","ip","-o","-4","addr","show","dev","oaitun_ue1")
                 if not re.search(r"\binet 10\.45\.\d+\.\d+/",tun): raise RuntimeError("UE IPv4 missing")
                 ping=k.kub("exec","deployment/qualification-ue","--","ping","-I","oaitun_ue1","-c","4","-W","2","10.45.0.1")
@@ -354,11 +371,13 @@ exit 1
                    "indication":e2frames("RICindication",peer,ric_ip),
                    "deletion_response":e2frames("RICsubscriptionDeleteResponse",peer,ric_ip)}
             e2[role]=proof
+        (out/"oran-k8s-oai-w25-multidrb-e2-diagnostics.json").write_text(json.dumps(e2,indent=2)+"\n")
+        print("KPM_WIRE_OBSERVATION="+json.dumps({role:{key:len(values) for key,values in proof.items()} for role,proof in e2.items()}),flush=True)
+        for role,proof in e2.items():
             if not all(proof[key] for key in ("setup_request","setup_response","subscription_response","indication","deletion_response")) or proof["setup_failure"]:
                 raise RuntimeError("Incomplete E2/KPM wire proof "+role)
             if not min(proof["setup_request"])<min(proof["setup_response"])<min(proof["subscription_response"])<min(proof["indication"])<min(proof["deletion_response"]):
                 raise RuntimeError("Unordered E2/KPM evidence "+role)
-        print("KPM_WIRE_OBSERVATION="+json.dumps({role:{key:len(values) for key,values in proof.items()} for role,proof in e2.items()}),flush=True)
         if any(len(e2[role]["indication"])<3 or len(e2[role]["subscription_response"])!=len(e2[role]["deletion_response"]) for role in ("cu","du")):
             raise RuntimeError("Missing per-peer KPM lifecycle evidence")
         images={l:k.pod_for(l)["status"]["containerStatuses"][0]["imageID"] for l in labels}
@@ -367,7 +386,7 @@ exit 1
         receipt={"status":"OAI_W25_CU_W50_DU_UE_SAME_SESSION_MULTI_DRB_KPM_PASS","source_sha":os.getenv("GITHUB_SHA"),
                  "setup":setup,"NAS_registration":True,"PDU_session":True,"UE_ipv4":True,"ue_session_proof":session_proof,"icmp":[4,4],
                  "G_PDU_counts":counts,"capture_sha256":hashlib.sha256(pcap.read_bytes()).hexdigest(),
-                 "image_ids":images,"cu_version":"2026.w25","cu_manifest_digest":W25_DIGEST,"cu_expected_image_id":W25_IMAGE_ID,"du_version":"2026.w50","du_manifest":du_pin,"du_expected_image_id":du_id,"du_ue_reference_source":"3d5e648816bfeea5f7c05f3672fbf174b22c04d7","ue_version":"2026.w50 release image","ue_manifest":ue_pin,"ue_expected_image_id":ue_id,"ue_dedicated_rule_observed":rule_installed,"n3_qfi_diagnostics":qfi_diag,"KPM_latency_qualified":False,"live_RC":False,"multi_DRB":True,"multi_DRB_proof":multi,"default_flow_independent_traffic_qualified":False,"no_container_restarts":True,"cleanup":True,"E2":True,"KPM":True,"kpm_subscription_callbacks":subs,"kpm_indication_callbacks":inds,"active_ping":[48,48],"e2_wire":e2,"RIC_location":"Kubernetes Deployment via SCTP ClusterIP Service; separate xApp Job","RIC_pod":ric_proof,"OSM":False,"production_decision":"NO_GO"}
+                 "image_ids":images,"cu_version":"2026.w25 locally rebuilt with S-NSSAI preservation","cu_reference_source":"31eb466a7d598a7f0a8850b0a7405dca16290b9a","cu_base_manifest_digest":W25_DIGEST,"cu_base_image_id":W25_IMAGE_ID,"cu_expected_image_id":cu_id,"cu_binary_sha256":cu_binary,"cu_session_nssai_preserved":True,"du_version":"2026.w50","du_manifest":du_pin,"du_expected_image_id":du_id,"du_ue_reference_source":"3d5e648816bfeea5f7c05f3672fbf174b22c04d7","ue_version":"2026.w50 release image","ue_manifest":ue_pin,"ue_expected_image_id":ue_id,"ue_dedicated_rule_observed":rule_installed,"n3_qfi_diagnostics":qfi_diag,"KPM_latency_qualified":False,"live_RC":False,"multi_DRB":True,"multi_DRB_proof":multi,"default_flow_independent_traffic_qualified":False,"no_container_restarts":True,"cleanup":True,"E2":True,"KPM":True,"kpm_subscription_callbacks":subs,"kpm_indication_callbacks":inds,"active_ping":[48,48],"e2_wire":e2,"RIC_location":"Kubernetes Deployment via SCTP ClusterIP Service; separate xApp Job","RIC_pod":ric_proof,"OSM":False,"production_decision":"NO_GO"}
         (out/"oran-k8s-oai-w25-multidrb-receipt.json").write_text(json.dumps(receipt,indent=2)+"\n")
         print(json.dumps(receipt),flush=True)
     except Exception:

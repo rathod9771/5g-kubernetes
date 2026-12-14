@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+set -euo pipefail
+test "${GITHUB_ACTIONS:-}" = true
+test "${RUNNER_ENVIRONMENT:-}" = github-hosted
+test "$(kubectl config current-context)" = kind-oran-ci
+test "$(kind get clusters)" = oran-ci
+ROOT="$(pwd)"
+SRC="$RUNNER_TEMP/oai-w25-cu-source"
+PIN=31eb466a7d598a7f0a8850b0a7405dca16290b9a
+STOCK=localhost/oran-ci/oai-gnb:w25-pinned
+PATCHED=localhost/oran-ci/oai-gnb:w25-nssai-preserved
+PROOF="$RUNNER_TEMP/oran-w25-cu-build-proof.txt"
+test "$(docker image inspect "$STOCK" --format '{{.Id}}')" = sha256:baba005b4e05570353bbfa8e765667c8b3d735f002d5e430a82db19dd53124c9
+git init -q "$SRC"
+git -C "$SRC" remote add origin https://github.com/OPENAIRINTERFACE/openairinterface5g.git
+git -C "$SRC" fetch --depth 1 origin "$PIN"
+git -C "$SRC" checkout --detach FETCH_HEAD
+test "$(git -C "$SRC" rev-parse HEAD)" = "$PIN"
+git -C "$SRC" submodule update --init --recursive --depth 1
+python3 "$ROOT/scripts/experiments/oran_oai_w25_preserve_nssai.py" "$SRC"
+git -C "$SRC" diff --check
+test "$(git -C "$SRC" diff --name-only)" = openair2/RRC/NR/rrc_gNB_NGAP.c
+git -C "$SRC" diff > "$RUNNER_TEMP/oran-w25-cu-nssai.patch"
+printf '%s\n' "source=$PIN" "base_image=$STOCK" "E2AP_VERSION=E2AP_V3" "KPM_VERSION=KPM_V3_00" > "$PROOF"
+git -C "$SRC" submodule status --recursive >> "$PROOF"
+sha256sum "$RUNNER_TEMP/oran-w25-cu-nssai.patch" >> "$PROOF"
+df -h /
+docker build --progress=plain -t oran-w25-cu-builder-base:local -f "$SRC/docker/Dockerfile.base.ubuntu" "$SRC"
+docker image inspect oran-w25-cu-builder-base:local --format 'build_base_image={{.Id}}' >> "$PROOF"
+docker build --progress=plain -t oran-w25-cu-builder:local -f "$ROOT/scripts/experiments/oran_oai_w25_cu_builder.Dockerfile" "$SRC"
+docker image inspect oran-w25-cu-builder:local --format 'builder_image={{.Id}}' >> "$PROOF"
+ctx="$(mktemp -d "$RUNNER_TEMP/oran-cu-overlay.XXXXXX")"
+cid="$(docker create oran-w25-cu-builder:local)"
+trap 'docker rm -f "$cid" >/dev/null 2>&1 || true; rm -rf "$ctx"' EXIT
+docker cp "$cid:/oai-ran/cmake_targets/ran_build/build/nr-softmodem" "$ctx/nr-softmodem"
+chmod 0755 "$ctx/nr-softmodem"
+strings "$ctx/nr-softmodem" > "$ctx/strings.txt"
+grep -F 'OAI_NSSAI_PRESERVED session=' "$ctx/strings.txt"
+rm "$ctx/strings.txt"
+binary_sha="$(sha256sum "$ctx/nr-softmodem" | awk '{print $1}')"
+cat > "$ctx/Dockerfile" <<'EOF'
+FROM localhost/oran-ci/oai-gnb:w25-pinned
+COPY nr-softmodem /opt/oai-gnb/bin/nr-softmodem
+EOF
+docker build --progress=plain -t "$PATCHED" "$ctx"
+docker run --rm --network none --entrypoint /bin/sh "$PATCHED" -ec 'ldd /opt/oai-gnb/bin/nr-softmodem > /tmp/ldd.txt; cat /tmp/ldd.txt; ! grep -q "not found" /tmp/ldd.txt; test -s /usr/local/lib/flexric/libkpm_sm.so; test -s /usr/local/lib/flexric/librc_sm.so'
+test "$(docker run --rm --network none --entrypoint sha256sum "$PATCHED" /opt/oai-gnb/bin/nr-softmodem | awk '{print $1}')" = "$binary_sha"
+patched_id="$(docker image inspect "$PATCHED" --format '{{.Id}}')"
+test "$patched_id" != "$(docker image inspect "$STOCK" --format '{{.Id}}')"
+kind load docker-image "$PATCHED" --name oran-ci
+actual="$(docker exec oran-ci-control-plane crictl inspecti "$PATCHED" | python3 -c 'import json,sys; print(json.load(sys.stdin)["status"]["id"])')"
+test "$actual" = "$patched_id"
+printf '%s\n' "patched_image=$patched_id" "patched_binary_sha256=$binary_sha" "kind_image=$actual" >> "$PROOF"
+printf '%s\n' "ORAN_PATCHED_CU_IMAGE_ID=$patched_id" "ORAN_PATCHED_CU_BINARY_SHA=$binary_sha" >> "$GITHUB_ENV"

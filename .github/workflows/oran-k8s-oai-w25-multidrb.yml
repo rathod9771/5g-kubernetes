@@ -6,6 +6,9 @@ on:
       - .github/workflows/oran-k8s-oai-w25-multidrb.yml
       - scripts/experiments/oran_k8s_oai_w25_multidrb.py
       - scripts/experiments/oran_oai_multidrb_evidence.py
+      - scripts/experiments/oran_oai_w25_preserve_nssai.py
+      - scripts/experiments/oran_oai_w25_build_patched_cu.sh
+      - scripts/experiments/oran_oai_w25_cu_builder.Dockerfile
   workflow_dispatch:
 permissions:
   contents: read
@@ -13,7 +16,7 @@ jobs:
   lifecycle:
     if: github.ref == 'refs/heads/experiment/oran-conformance-20261210'
     runs-on: ubuntu-24.04
-    timeout-minutes: 80
+    timeout-minutes: 150
     env:
       KUBECONFIG: /tmp/oran-ci-kubeconfig
     steps:
@@ -35,7 +38,8 @@ jobs:
           version: v3.21.0
       - name: Preflight RIC packaging and harness syntax
         run: |
-          bash -n scripts/experiments/oran_k8s_ric_image.sh
+          bash -n scripts/experiments/oran_k8s_ric_image.sh scripts/experiments/oran_oai_w25_build_patched_cu.sh
+          python3 scripts/experiments/oran_oai_w25_preserve_nssai.py --self-test
           python3 scripts/experiments/oran_oai_multidrb_evidence.py
           python3 scripts/experiments/oran_rc_wire_identity.py self-test
           python3 -m py_compile scripts/experiments/oran_k8s_ric_service.py scripts/experiments/oran_k8s_ric_pod.py scripts/experiments/oran_k8s_oai_w25_multidrb.py scripts/experiments/oran_k8s_ric_kpm_resource.py
@@ -107,6 +111,8 @@ jobs:
             test "$expected" = "$actual"
             printf '%s %s\n' "$image" "$actual" >> "$RUNNER_TEMP/oran-k8s-image-proof.txt"
           done
+      - name: Build pinned w25 CU with session S-NSSAI preservation
+        run: bash scripts/experiments/oran_oai_w25_build_patched_cu.sh
       - name: Prepare TUN in disposable kind node
         run: |
           set -euo pipefail
@@ -160,6 +166,9 @@ jobs:
             ${{ runner.temp }}/oran-k8s-oai-w25-multidrb-qfi-diagnostics.json
             ${{ runner.temp }}/oran-k8s-oai-w25-multidrb-failure-status.json
             ${{ runner.temp }}/oran-k8s-image-proof.txt
+            ${{ runner.temp }}/oran-w25-cu-build-proof.txt
+            ${{ runner.temp }}/oran-w25-cu-nssai.patch
+            ${{ runner.temp }}/oran-k8s-oai-w25-multidrb-e2-diagnostics.json
             ${{ runner.temp }}/oran-ue-evidence/source-pins.txt
           if-no-files-found: warn
           retention-days: 14
