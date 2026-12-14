@@ -91,12 +91,9 @@ jobs:
           docker run --rm --network none --entrypoint /bin/sh "$W25_LOCAL" -ec 'test -x /opt/oai-gnb/bin/nr-softmodem; test -s /usr/local/lib/flexric/libkpm_sm.so; test -s /usr/local/lib/flexric/librc_sm.so; sha256sum /opt/oai-gnb/bin/nr-softmodem /usr/local/lib/flexric/libkpm_sm.so /usr/local/lib/flexric/librc_sm.so' >> "$RUNNER_TEMP/oran-k8s-image-proof.txt"
           printf '%s %s\n' "$W25_PIN" "sha256:baba005b4e05570353bbfa8e765667c8b3d735f002d5e430a82db19dd53124c9" >> "$RUNNER_TEMP/oran-k8s-image-proof.txt"
           # RFsim wire protocol changed between w25 and w50. Match DU to UE.
-          DU_TAG=oaisoftwarealliance/oai-gnb:2026.w50
           DU_LOCAL=localhost/oran-ci/oai-gnb:w50-du
-          docker pull "$DU_TAG"
-          DU_PIN="$(docker image inspect "$DU_TAG" --format '{{range .RepoDigests}}{{println .}}{{end}}' | grep -E '^oaisoftwarealliance/oai-gnb@sha256:[0-9a-f]{64}$')"
-          test "$(printf '%s\n' "$DU_PIN" | wc -l)" -eq 1
-          DU_ID="$(docker image inspect "$DU_TAG" --format '{{.Id}}')"
+          DU_PIN=oaisoftwarealliance/oai-gnb@sha256:db81a6d707b1b7b4cfeb1f8eb695ef0eb77d5007fd6455a5a31b9110641c7328
+          DU_ID=sha256:cbeedf7ca645f09cc6d3d0f3e79b67ba6ac4c6366c0a5f0ce4ae6ac244c143f1
           docker pull "$DU_PIN"
           test "$(docker image inspect "$DU_PIN" --format '{{.Id}}')" = "$DU_ID"
           docker tag "$DU_PIN" "$DU_LOCAL"

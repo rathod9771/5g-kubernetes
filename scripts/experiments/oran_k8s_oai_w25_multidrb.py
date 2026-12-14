@@ -47,11 +47,34 @@ def wait_log(label,pattern,peers,timeout):
     deadline=time.monotonic()+timeout
     while time.monotonic()<deadline:
         k.demand(peers)
-        raw=k.kub("logs","deployment/"+label,"--tail=300",check=False)
+        raw=k.kub("logs","deployment/"+label,check=False)
         if pattern.search(raw):
             return
         time.sleep(2)
     raise RuntimeError("Timed out waiting for "+label+" "+pattern.pattern)
+
+def wait_session_ipv4(peers, timeout):
+    # w50 NAS has several dispatch paths into handle_pdu_session_accept;
+    # not all print the legacy Accept string. Verify the actual NAS-created
+    # interface against the independently assigned SMF session address.
+    deadline=time.monotonic()+timeout
+    while time.monotonic()<deadline:
+        k.demand(peers)
+        tun=k.kub("exec","deployment/qualification-ue","--","ip","-o","-4","addr","show","dev","oaitun_ue1",check=False)
+        addresses=re.findall(r"\binet (10\.45\.\d+\.\d+)/\d+\b",tun)
+        smf=k.kub("exec","deployment/qualification-core","--","cat","/tmp/stage4k-log/smf.log")
+        assigned=re.findall(r"DNN\[internet\] IPv4\[(10\.45\.\d+\.\d+)\]",smf)
+        if len(addresses)==1 and set(assigned)==set(addresses):
+            ue=k.kub("logs","deployment/qualification-ue")
+            if re.search(r"Received PDU Session Establishment reject|decode_pdu_session_establishment_accept_msg failure|PDU session establishment accept for ID .*abort transaction",ue,re.I):
+                raise RuntimeError("UE NAS session reject or decode failure")
+            proof={"ue_tun":"oaitun_ue1","ue_ipv4":addresses[0],"smf_ipv4":addresses[0],
+                   "legacy_accept_log_observed":bool(re.search(r"PDU Session Establishment Accept|PDU session established",ue)),
+                   "method":"UE NAS-created TUN and independent SMF allocation; NGAP setup and live user plane remain mandatory"}
+            print("OAI_W50_SESSION_IPV4_PROOF="+json.dumps(proof),flush=True)
+            return proof
+        time.sleep(2)
+    raise RuntimeError("Timed out waiting for UE NAS-created IPv4 TUN matching SMF allocation")
 
 def main():
     if os.getenv("GITHUB_ACTIONS")!="true" or os.getenv("RUNNER_ENVIRONMENT")!="github-hosted":
@@ -188,7 +211,7 @@ exit 1
                     raise RuntimeError("w50 UE pod image mismatch or restart")
                 wait_log("qualification-ue",re.compile(r"Version:.*3d5e648816bfeea5f7c05f3672fbf174b22c04d7"),labels,60)
                 wait_log("qualification-ue",frozen.REG,labels,180)
-                wait_log("qualification-ue",frozen.PDU,labels,120)
+                session_proof=wait_session_ipv4(labels,120)
                 # Open5GS installs the dedicated flow after initial session setup.
                 # Require actual CU assignment and the later RRC completion, not just a DB rule.
                 deadline=time.monotonic()+90
@@ -342,7 +365,7 @@ exit 1
         for role in ("du","cu"): k.helm("uninstall","oran-oai-"+role,"--wait","--timeout","120s")
         k.kub("delete","namespace",ns,"--wait=true","--timeout=120s")
         receipt={"status":"OAI_W25_CU_W50_DU_UE_SAME_SESSION_MULTI_DRB_KPM_PASS","source_sha":os.getenv("GITHUB_SHA"),
-                 "setup":setup,"NAS_registration":True,"PDU_session":True,"UE_ipv4":True,"icmp":[4,4],
+                 "setup":setup,"NAS_registration":True,"PDU_session":True,"UE_ipv4":True,"ue_session_proof":session_proof,"icmp":[4,4],
                  "G_PDU_counts":counts,"capture_sha256":hashlib.sha256(pcap.read_bytes()).hexdigest(),
                  "image_ids":images,"cu_version":"2026.w25","cu_manifest_digest":W25_DIGEST,"cu_expected_image_id":W25_IMAGE_ID,"du_version":"2026.w50","du_manifest":du_pin,"du_expected_image_id":du_id,"du_ue_reference_source":"3d5e648816bfeea5f7c05f3672fbf174b22c04d7","ue_version":"2026.w50 release image","ue_manifest":ue_pin,"ue_expected_image_id":ue_id,"ue_dedicated_rule_observed":rule_installed,"n3_qfi_diagnostics":qfi_diag,"KPM_latency_qualified":False,"live_RC":False,"multi_DRB":True,"multi_DRB_proof":multi,"default_flow_independent_traffic_qualified":False,"no_container_restarts":True,"cleanup":True,"E2":True,"KPM":True,"kpm_subscription_callbacks":subs,"kpm_indication_callbacks":inds,"active_ping":[48,48],"e2_wire":e2,"RIC_location":"Kubernetes Deployment via SCTP ClusterIP Service; separate xApp Job","RIC_pod":ric_proof,"OSM":False,"production_decision":"NO_GO"}
         (out/"oran-k8s-oai-w25-multidrb-receipt.json").write_text(json.dumps(receipt,indent=2)+"\n")
@@ -367,9 +390,15 @@ exit 1
             print("Failure status collection failed: "+type(diag_error).__name__,flush=True)
         print(k.kub("get","pods,svc,endpoints","-o","wide",check=False),flush=True)
         for l in labels:
-            raw=k.kub("logs","deployment/"+l,"--tail=80",check=False)
+            raw=k.kub("logs","deployment/"+l,check=False)
+            if l=="qualification-ue":
+                # Preserve early NAS/SDAP messages instead of only late MAC counters.
+                protocol_lines=[line for line in raw.splitlines() if re.search(r"\[(?:NAS|SDAP|NR_RRC|SIM)\]|RFsim: Number of antennas|Version:",line,re.I)]
+                raw="\n".join(protocol_lines[-150:])+"\n--- recent runtime ---\n"+"\n".join(raw.splitlines()[-30:])
+            else:
+                raw="\n".join(raw.splitlines()[-80:])
             for value in frozen.SIM.values(): raw=re.sub(re.escape(value),"[SYNTH]",raw,flags=re.I)
-            print(l+" redacted diagnostics:\n"+raw[-6000:],flush=True)
+            print(l+" redacted diagnostics:\n"+raw[-(24000 if l=="qualification-ue" else 6000):],flush=True)
         raw=k.kub("exec","deployment/qualification-core","--","/bin/sh","-c","for f in /tmp/stage4k-log/*.log; do echo ====; tail -n 30 \"$f\"; done",check=False)
         for value in frozen.SIM.values(): raw=re.sub(re.escape(value),"[SYNTH]",raw,flags=re.I)
         print("Core redacted diagnostics:\n"+raw[-15000:],flush=True)
