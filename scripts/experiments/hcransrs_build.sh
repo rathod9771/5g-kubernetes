@@ -33,6 +33,15 @@ if [ "${SRS_E2_PLMN_FIX:-0}" = 1 ]; then
   git -C "$SOURCE" diff -- apps/units/o_cu_cp/o_cu_cp_builder.cpp > "$OUT/e2-plmn.patch"
   sha256sum "$OUT/e2-plmn.patch" > "$OUT/e2-plmn-patch.sha256"
 fi
+if [ "${SRS_CONTEXT_CAUSE_FIX:-0}" = 1 ]; then
+  test "${SRS_E2_PLMN_FIX:-0}" = 0
+  test "$SRS_IMAGE" = localhost/cloudran-srs-ue/srsran:25.04.0-context-cause-ci
+  python3 "$ROOT/scripts/experiments/srsran_context_cause_fix.py" "$SOURCE"
+  git -C "$SOURCE" diff --check
+  test "$(git -C "$SOURCE" diff --name-only)" = lib/cu_cp/routines/initial_context_setup_routine.cpp
+  git -C "$SOURCE" diff -- lib/cu_cp/routines/initial_context_setup_routine.cpp > "$OUT/context-cause.patch"
+  sha256sum "$OUT/context-cause.patch" > "$OUT/context-cause-patch.sha256"
+fi
 BASE="ubuntu@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391"
 docker pull "$BASE"
 [[ "$BASE" =~ ^(ubuntu|docker.io/library/ubuntu)@sha256:[0-9a-f]{64}$ ]]

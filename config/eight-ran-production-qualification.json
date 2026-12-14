@@ -151,7 +151,11 @@
       49103428363,
       49102318530,
       49102318604,
-      49103428418
+      49103428418,
+      49107158931,
+      49107158953,
+      49107158882,
+      49107158928
     ],
     "note": "Historical runs are not production evidence. Kubernetes upstream lists v1.29.14 as final 1.29 patch; reported v1.29.15 provenance must be independently resolved. Both 1.29 and 1.32 are EOL."
   },
@@ -177,7 +181,7 @@
     ],
     "failed": {
       "hcran-oai": "pthread_setname_np return 2, exit 139",
-      "hcran-srsran": "Latest v1.36.8 small UE NAS/PDU timeout; historical positive evidence retained in run 49097046453"
+      "hcran-srsran": "InitialContextSetupFailure RAN UE 1 AMF UE 2, protocol cause 6 (unspecified); pinned source discards specific internal cause; root runtime cause unresolved"
     },
     "runs": [
       49085116747,
@@ -185,13 +189,14 @@
       49089192899,
       49097046453,
       49102318604,
-      49103428418
+      49103428418,
+      49107158931
     ],
-    "repeatability": "H-CRAN srsRAN historical connectivity pass, latest context trial failed before NAS/PDU completion; default Kubernetes trial failed small UE ping after both NAS/PDU milestones. Not repeatably qualified."
+    "repeatability": "Default Kubernetes latest tunnel continuity pass; maintained v1.36.8 latest initial context setup failure. Diagnostic source variant is not canonical image qualification."
   },
   "latest_regression": {
-    "run": 49103428363,
-    "passed": 887,
+    "run": 49107158882,
+    "passed": 893,
     "failed": 0,
     "skipped": 2
   },
