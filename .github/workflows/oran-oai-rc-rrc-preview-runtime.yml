@@ -175,6 +175,7 @@ jobs:
             ${{ runner.temp }}/oran-rc-preview-runtime.json
             ${{ runner.temp }}/rc-preview-source.json
             ${{ runner.temp }}/rc-preview.patch
+            ${{ runner.temp }}/guami-decoder-fixture.c
             ${{ runner.temp }}/oran-k8s-oai-w25-multidrb-qfi-diagnostics.json
             ${{ runner.temp }}/oran-k8s-oai-w25-multidrb-failure-status.json
             ${{ runner.temp }}/oran-k8s-image-proof.txt

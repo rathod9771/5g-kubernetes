@@ -15,6 +15,7 @@ paths={
  "defs":"openair2/COMMON/rrc_messages_def.h",
  "rc":"openair2/E2AP/RAN_FUNCTION/O-RAN/ran_func_rc.c",
  "rrc":"openair2/RRC/NR/rrc_gNB.c",
+ "ngap":"openair3/NGAP/ngap_common.c",
 }
 def replace(s,old,new):
     if s.count(old)!=1:
@@ -22,6 +23,65 @@ def replace(s,old,new):
     return s.replace(old,new,1)
 original={k:(root/v).read_text() for k,v in paths.items()}
 updated=dict(original)
+# NGAP ASN.1 BIT STRING uses MSB alignment. The prior OCTET_STRING
+# conversion retained six padding bits for Set ID and two for Pointer.
+old_guami="""  OCTET_STRING_TO_INT16(&in->aMFSetID, out.amf_set_id);
+  OCTET_STRING_TO_INT8(&in->aMFPointer, out.amf_pointer);"""
+new_guami="""  DevAssert(in->aMFSetID.size == 2 && in->aMFSetID.bits_unused == 6);
+  DevAssert(in->aMFPointer.size == 1 && in->aMFPointer.bits_unused == 2);
+  OCTET_STRING_TO_INT16(&in->aMFSetID, out.amf_set_id);
+  out.amf_set_id >>= in->aMFSetID.bits_unused;
+  OCTET_STRING_TO_INT8(&in->aMFPointer, out.amf_pointer);
+  out.amf_pointer >>= in->aMFPointer.bits_unused;"""
+updated["ngap"]=replace(updated["ngap"],old_guami,new_guami)
+# Compile the actual old/new decoder functions with the exact upstream
+# conversion macros in a minimal host fixture; not a full ASN.1 ABI test.
+def decoder(src):
+    m=re.findall(r"(?m)^nr_guami_t decode_ngap_guami\([^;]*?\)\n\{[\s\S]*?^\}",src)
+    if len(m)!=1: raise RuntimeError("GUAMI decoder drift")
+    return m[0]
+conv=(root/"openair3/UTILS/conversions.h").read_text().splitlines()
+def macro(name):
+    hits=[i for i,line in enumerate(conv) if line.startswith("#define "+name+"(")]
+    if len(hits)!=1: raise RuntimeError("Conversion macro drift "+name)
+    i=hits[0]; lines=[conv[i]]
+    while lines[-1].rstrip().endswith("\\"):
+        i+=1; lines.append(conv[i])
+    return "\n".join(lines)
+fixture=r'''
+#include <assert.h>
+#include <stdint.h>
+#include <stddef.h>
+#include <stdio.h>
+#define DevAssert(x) assert(x)
+#define DevCheck(x,...) assert(x)
+typedef struct {uint8_t *buf; size_t size; int bits_unused;} BIT_STRING_t;
+typedef struct {BIT_STRING_t pLMNIdentity,aMFRegionID,aMFSetID,aMFPointer;} NGAP_GUAMI_t;
+typedef struct {struct {uint16_t mcc,mnc; uint8_t mnc_digit_length;} plmn;
+ uint8_t amf_region_id,amf_pointer; uint16_t amf_set_id;} nr_guami_t;
+'''
+macros="\n".join(macro(n) for n in ("BUFFER_TO_INT8","BUFFER_TO_INT16","OCTET_STRING_TO_INT8","OCTET_STRING_TO_INT16","TBCD_TO_MCC_MNC"))
+tests=r'''
+int main(void) {
+ uint8_t plmn[]={0x02,0xf8,0x39},region[]={2},set[]={0,0x40},ptr[]={0x04};
+ NGAP_GUAMI_t in={.pLMNIdentity={plmn,3,0},.aMFRegionID={region,1,0},
+   .aMFSetID={set,2,6},.aMFPointer={ptr,1,2}};
+ nr_guami_t old=old_decode_ngap_guami(&in);
+ assert(old.amf_set_id==64 && old.amf_pointer==4);
+ for(unsigned s=0;s<1024;s++) for(unsigned p=0;p<64;p++){
+   set[0]=(s<<6)>>8;set[1]=(s<<6)&255;ptr[0]=p<<2;
+   nr_guami_t v=decode_ngap_guami(&in);
+   assert(v.amf_set_id==s && v.amf_pointer==p && v.amf_region_id==2);
+   assert(v.plmn.mcc==208 && v.plmn.mnc==93 && v.plmn.mnc_digit_length==2);
+ }
+ puts("OAI_GUAMI_DECODER_PASS all_65536_set_pointer_combinations old_padding_defect_reproduced");
+}
+'''
+fixture_path=receipt.parent/"guami-decoder-fixture.c"
+fixture_path.write_text(fixture+"\n"+macros+"\n"+decoder(original["ngap"]).replace("decode_ngap_guami(","old_decode_ngap_guami(",1)+"\n"+decoder(updated["ngap"])+"\n"+tests)
+binary=receipt.parent/"guami-decoder-fixture"
+subprocess.run(["cc","-std=c11","-Wall","-Wextra","-Werror","-fsanitize=undefined","-o",str(binary),str(fixture_path)],check=True)
+subprocess.run([str(binary)],check=True)
 types=r'''
 /* Experimental preview only: copy scalars, never decoder-owned pointers. */
 typedef struct {
@@ -137,8 +197,16 @@ static void oai_rc_mapping_preview(gNB_RRC_INST *rrc, const oai_rc_mapping_previ
       ue->ue_guami.plmn.mnc_digit_length != req->mnc_digits ||
       ue->ue_guami.amf_region_id != req->amf_region_id ||
       ue->ue_guami.amf_set_id != req->amf_set_id ||
-      ue->ue_guami.amf_pointer != req->amf_pointer)
+      ue->ue_guami.amf_pointer != req->amf_pointer) {
+    LOG_I(NR_RRC, "OAI_RC_IDENTITY_DIAG stored ran=%u amf=%lu plmn=%u/%u/%u guami=%u/%u/%u requested ran=%lu amf=%lu plmn=%u/%u/%u guami=%u/%u/%u\n",
+          ue->rrc_ue_id, (unsigned long)ue->amf_ue_ngap_id,
+          (unsigned)ue->ue_guami.plmn.mcc, (unsigned)ue->ue_guami.plmn.mnc, (unsigned)ue->ue_guami.plmn.mnc_digit_length,
+          (unsigned)ue->ue_guami.amf_region_id, (unsigned)ue->ue_guami.amf_set_id, (unsigned)ue->ue_guami.amf_pointer,
+          (unsigned long)req->ran_ue_id, (unsigned long)req->amf_ue_ngap_id,
+          (unsigned)req->mcc, (unsigned)req->mnc, (unsigned)req->mnc_digits,
+          (unsigned)req->amf_region_id, (unsigned)req->amf_set_id, (unsigned)req->amf_pointer);
     goto reject;
+  }
   reason = "busy_or_unready";
   if (!ue->f1_ue_context_active || ue->ongoing_reconfiguration ||
       ue->delayed_action.ongoing_transaction || ue->ho_context)
@@ -197,6 +265,7 @@ if actual!=expected:
 result={"status":"OAI_RC_RRC_PREVIEW_SOURCE_PREPARED","pin":PIN,
         "source_hashes":{paths[k]:hashlib.sha256(original[k].encode()).hexdigest() for k in paths},
         "patched_hashes":{paths[k]:hashlib.sha256(updated[k].encode()).hexdigest() for k in paths},
+        "guami_decoder_component_cases":65536,"old_padding_defect_reproduced":True,
         "full_gnb_build":False,"read_only":True,"enabled_by_default":False,"itti_scalar_copy":True,
         "actual_callback_execution":False,"actual_rrc_task_execution":False,"live_rc":False,
         "e1_dispatch":False,"rrc_reconfiguration":False,"control_outcome_qualified":False,

@@ -56,7 +56,7 @@ def run(ip,ric,mapping,config,labels,out):
         if len(reasons)>=3: break
         time.sleep(1)
     proof={"identity":{"ran_ue":ue,"amf_ue":amf_id},"xapp":{"pod_ip":pod["status"]["podIP"],"uid":pod["metadata"]["uid"],"image_id":c["imageID"]},
-        "reasons":reasons,"mapping_before":mapping,"mapping_after":assignments(after),
+        "reasons":reasons,"identity_diagnostics":re.findall(r"OAI_RC_IDENTITY_DIAG[^\n]*",after),"mapping_before":mapping,"mapping_after":assignments(after),
         "rrc_reconfig_before":before.count("Received RRCReconfigurationComplete"),
         "rrc_reconfig_after":after.count("Received RRCReconfigurationComplete"),
         "callback_rejections":after.count("OAI_RC_PREVIEW_REJECT callback input"),
