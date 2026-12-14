@@ -163,7 +163,15 @@
       49205959979,
       49205960028,
       49205960076,
-      49205960037
+      49205960037,
+      49210412091,
+      49210412041,
+      49210412089,
+      49210412024,
+      49210412155,
+      49210412052,
+      49210411979,
+      49210412027
     ],
     "note": "Historical runs are not production evidence. Kubernetes upstream lists v1.29.14 as final 1.29 patch; reported v1.29.15 provenance must be independently resolved. Both 1.29 and 1.32 are EOL."
   },
@@ -189,7 +197,7 @@
     ],
     "failed": {
       "hcran-oai": "pthread_setname_np return 2, exit 139",
-      "hcran-srsran": "Unmodified image intermittently fails initial context setup; cause-reporting variant passed dual NAS/PDU/tunnel/ICMP but failed CU-wide F1AP ID uniqueness. Per-DU allocator in pinned source; experimental non-recycling CU-wide allocator pending validation."
+      "hcran-srsran": "Original image intermittently failed and had duplicate CU-side F1AP IDs in the cause-only diagnostic variant. Corrected CU-wide allocator variant passed run 49210412089; repeatability and production image qualification pending."
     },
     "runs": [
       49085116747,
@@ -199,13 +207,14 @@
       49102318604,
       49103428418,
       49107158931,
-      49205960037
+      49205960037,
+      49210412089
     ],
-    "repeatability": "Default Kubernetes and four native srsRAN regressions passed; v1.36.8 diagnostic variant failed strict F1AP ID uniqueness. Canonical image remains unqualified."
+    "repeatability": "Four native srsRAN and default Kubernetes regressions passed. Experimental corrected H-CRAN v1.36.8 dual UE connectivity and context setup passed once; no inference of sustained stability or canonical image acceptance."
   },
   "latest_regression": {
-    "run": 49205960033,
-    "passed": 897,
+    "run": 49210412091,
+    "passed": 901,
     "failed": 0,
     "skipped": 2
   },
@@ -228,6 +237,21 @@
       49102318604,
       49103428418
     ],
-    "scope": "Ordered positive UE context establishment within each interface only; no context modification/release qualification"
+    "scope": "Ordered positive UE context establishment within each interface only; no context modification/release qualification",
+    "diagnostic_variant_pass": {
+      "profile": "hcran-srsran",
+      "run": 49210412089,
+      "source_sha": "0647077314dfa42e8388c8b40ac87ba9a63ed473",
+      "cu_ids": [
+        0,
+        1
+      ],
+      "ngap_ids": [
+        0,
+        1
+      ],
+      "receipt_sha256": "1e179fbfae3f16d3cf11e00f7c54e5eabef319fbfdc4f2120f0e5300c6cb3491",
+      "scope": "Experimental cause-reporting and CU-wide ID allocator variant, not original image; single positive trial."
+    }
   }
 }
