@@ -43,4 +43,25 @@ class Approval(unittest.TestCase):
             with self.assertRaises(PermissionError):l.claim(q,b,q,now=T+3,isolated=True,emergency_stop=False)
             q={**q,'scenario':'amf_unavailable'}
             with self.assertRaises(PermissionError):auth.sign(q,key,now=T,nonce='n3')
+
+class AmfRestart(unittest.TestCase):
+    def test_fault_script_restart_safe(self):
+        import subprocess
+        from r41_final_acceptance import amf_fault_script
+        original='set -euo pipefail\nip tuntap add dev ogstun mode tun\nip addr add 10.45.0.1/16 dev ogstun\nfor nf in nrf amf; do\n  /opt/open5gs/bin/open5gs-${nf}d -c /tmp/core-config/$nf.yaml > /tmp/stage4k-log/$nf.log 2>&1 &\ndone\nwait -n\n'
+        fixed=amf_fault_script(original)
+        subprocess.run(['bash','-n'],input=fixed,text=True,check=True)
+        self.assertIn('ip addr replace 10.45.0.1/16 dev ogstun',fixed)
+        self.assertIn('if ip link show dev ogstun',fixed)
+        self.assertIn('tee /dev/termination-log',fixed)
+        with self.assertRaises(RuntimeError):amf_fault_script(original.replace('ip addr add','ip addr replace'))
+    def test_termination_binding(self):
+        from r41_final_acceptance import amf_exit_marker
+        p={'metadata':{},'status':{'conditions':[{'type':'Ready','status':'False'}],'containerStatuses':[{'name':'qualification-core','ready':False,'state':{'waiting':{'reason':'CrashLoopBackOff'}},'lastState':{'terminated':{'reason':'Error','exitCode':1,'message':'R41_AMF_NATIVE_EXIT=1\n'}}}]}}
+        self.assertEqual(amf_exit_marker(p),1)
+        for key,value in [('message',''),('message','R41_AMF_NATIVE_EXIT=2'),('reason','OOMKilled'),('exitCode',0)]:
+            q=copy.deepcopy(p);q['status']['containerStatuses'][0]['lastState']['terminated'][key]=value
+            self.assertIsNone(amf_exit_marker(q))
+        q=copy.deepcopy(p);q['status']['containerStatuses'][0]['state']={'running':{}}
+        self.assertIsNone(amf_exit_marker(q))
 if __name__=='__main__':unittest.main()

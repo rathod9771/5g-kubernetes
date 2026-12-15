@@ -20,6 +20,30 @@ ALL=('du_failure','cu_failure','f1_loss','ngap_loss','amf_unavailable','f1_setup
 def require(ok,code):
     if not ok:raise RuntimeError(code)
 
+
+def amf_fault_script(original):
+    """A Pod sandbox retains persistent TUN devices across container exits."""
+    tun='ip tuntap add dev ogstun mode tun\nip addr add 10.45.0.1/16 dev ogstun'
+    require(original.count(tun)==1,'CORE_TUN_ANCHOR')
+    restart_safe='if ip link show dev ogstun >/dev/null 2>&1; then\n  ip tuntap show | grep -Eq "^ogstun: tun( |$)" || exit 98\nelse\n  ip tuntap add dev ogstun mode tun\nfi\nip addr replace 10.45.0.1/16 dev ogstun'
+    anchor='  /opt/open5gs/bin/open5gs-${nf}d -c /tmp/core-config/$nf.yaml > /tmp/stage4k-log/$nf.log 2>&1 &'
+    require(original.count(anchor)==1,'CORE_START_ANCHOR')
+    injection='  if [ "$nf" = amf ]; then\n    test ! -e /r41-deliberate-missing-config.yaml\n    set +e\n    /opt/open5gs/bin/open5gs-amfd -c /r41-deliberate-missing-config.yaml >/tmp/stage4k-log/amf.log 2>&1\n    rc=$?\n    set -e\n    test "$rc" -ne 0 || exit 99\n    printf "R41_AMF_NATIVE_EXIT=%s\\n" "$rc" | tee /dev/termination-log\n    exit "$rc"\n  fi\n'
+    return original.replace(tun,restart_safe).replace(anchor,injection+anchor)
+
+
+def amf_exit_marker(p):
+    """Bind evidence to the last terminated instance, not whichever log is latest."""
+    c=du_helper.application(p,'qualification-core')
+    t=c.get('lastState',{}).get('terminated',{})
+    code=t.get('exitCode')
+    if (p['metadata'].get('deletionTimestamp') or du_helper.ready(p) or c.get('ready') is not False
+            or c.get('state',{}).get('waiting',{}).get('reason')!='CrashLoopBackOff'
+            or t.get('reason')!='Error' or type(code) is not int or not 1<=code<=255
+            or not isinstance(t.get('message'),str) or t['message'].strip()!=f'R41_AMF_NATIVE_EXIT={code}'):
+        return None
+    return code
+
 @contextlib.contextmanager
 def capture(path,pid,expression):
     with path.open('wb') as f,path.with_suffix('.log').open('w') as log:
@@ -252,14 +276,22 @@ def qualify(k,frozen,labels,pid,out):
                 proof={'fault':'NATIVE_SERVICE_TARGET_MISMATCH','native_init_frames':len(init),'bad_target':bad,'native_association_loss':True}
             elif phase=='amf_unavailable':
                 changed.update(('srsran-cu','qualification-core'));name='qualification-core';cm=get('configmap',name);original=cm['data']['start.sh'];sid=cm['metadata']['uid']
-                anchor='  /opt/open5gs/bin/open5gs-${nf}d -c /tmp/core-config/$nf.yaml > /tmp/stage4k-log/$nf.log 2>&1 &'
-                require(original.count(anchor)==1,'CORE_START_ANCHOR');bad=original.replace(anchor,'  if [ "$nf" = amf ]; then\n    set +e\n    /opt/open5gs/bin/open5gs-amfd -c /r41-deliberate-missing-config.yaml >/tmp/stage4k-log/amf.log 2>&1\n    rc=$?\n    printf "R41_AMF_NATIVE_EXIT=%s\\n" "$rc"\n    test "$rc" -ne 0 || exit 99\n    exit "$rc"\n  fi\n'+anchor)
+                bad=amf_fault_script(original)
+                app=get('deployment',name)['spec']['template']['spec']['containers'][0]
+                require(app['name']==name and app.get('terminationMessagePath','/dev/termination-log')=='/dev/termination-log' and app.get('terminationMessagePolicy','File')=='File','CORE_TERMINATION_MESSAGE_CONTRACT')
                 scale('srsran-du',1,0);scale('srsran-cu',1,0);scale(name,1,0);patch_value('configmap',name,'/data/start.sh',original,bad,sid);scale(name,0,1)
-                p=wait_crash(name,name);raw=k.kub('logs',p['metadata']['name'],'--previous',check=False);require(re.search(r'R41_AMF_NATIVE_EXIT=[1-9][0-9]*',raw),'AMF_NATIVE_EXIT_MARKER_MISSING')
+                fault_pod=wait_ip(name);fault_uid=fault_pod['metadata']['uid'];deadline=time.monotonic()+180;code=None
+                while time.monotonic()<deadline:
+                    p=pod(name);require(p['metadata']['uid']==fault_uid,'AMF_FAULT_UID_DRIFT')
+                    code=amf_exit_marker(p)
+                    if code is not None:break
+                    time.sleep(2)
+                require(code is not None,'AMF_NATIVE_TERMINATION_MESSAGE_NOT_CORROBORATED')
+                print('AMF_NATIVE_EXIT_BOUND='+str(code),flush=True)
                 scale(name,1,0);patch_value('configmap',name,'/data/start.sh',bad,original,sid)
                 with capture(restored,pid,'sctp port 38412 or sctp port 38472 or udp port 2152 or udp port 38472'):
                     scale(name,0,1);core_ready();restore_ran(changed);ue_check()
-                proof={'fault':'AMF_TRIGGERED_COMPOSITE_CORE_STARTUP_FAILURE','amf_native_nonzero_exit':True,'composite_core_replacement':True,'protected_amf_executor_authorized':False}
+                proof={'fault':'AMF_TRIGGERED_COMPOSITE_CORE_STARTUP_FAILURE','amf_native_nonzero_exit':True,'amf_exit_code':code,'termination_message_bound':True,'composite_core_replacement':True,'protected_amf_executor_authorized':False}
             else:
                 f1=phase=='f1_setup_reject';role='du' if f1 else 'cu';client='srsran-'+role;server='srsran-cu' if f1 else 'qualification-core';cm=client+'-config';key=role+'.yml';obj=get('configmap',cm);original=obj['data'][key];cfg=yaml.safe_load(original);sid=obj['metadata']['uid']
                 scale('srsran-du',1,0)
