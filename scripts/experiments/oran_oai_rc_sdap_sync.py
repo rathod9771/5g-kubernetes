@@ -98,13 +98,13 @@ r'''    qfi2drb_t gnb_mapping;
       return;
     const qfi2drb_t *mapping = entity->is_gnb ? &gnb_mapping : &entity->qfi2drb_table[qfi];''')
 old=body(s,"nr_sdap_qfi2drb")
-new=one(old,"  /* Fetch DRB ID mapped to the QFI */",
+new=one(old,"  /* Fetch DRB ID mapped to QFI */",
 r'''  if (entity->is_gnb) {
     qfi2drb_t raw;
     int resolved;
     return oran_rc_gnb_packet_view(entity,qfi,&raw,&resolved)?resolved:SDAP_MAP_RULE_EMPTY;
   }
-  /* Fetch DRB ID mapped to the QFI */''')
+  /* Fetch DRB ID mapped to QFI */''')
 s=one(s,old,new)
 # All published gNB map update operations are locked at their top-level entry;
 # internal add/delete functions are invoked only under that lock or during
@@ -138,6 +138,8 @@ s=one(s,old,new)
 old=body(s,"nr_sdap_release_drb")
 new=one(old,"  if (sdap) {","  if (sdap) {\n    if (sdap->is_gnb) oran_rc_gnb_map_lock();")
 new=one(new,"    }\n  }\n  else","    }\n    if (sdap->is_gnb) oran_rc_gnb_map_unlock();\n  }\n  else")
+new=one(new,"        sdap->qfi2drb_table[i].drb_id = SDAP_NO_MAPPING_RULE;",
+        "        {\n          if (sdap->is_gnb) sdap->qfi2drb_map_delete(sdap,i);\n          else sdap->qfi2drb_table[i].drb_id = SDAP_NO_MAPPING_RULE;\n        }")
 s=one(s,old,new)
 header=one(header,"void nr_sdap_entity_update_qos_flows(",
            "/* Caller must separately pin entity lifetime. No live RC authorization. */\nbool nr_sdap_rc_copy_gnb_map(const nr_sdap_entity_t *e, qfi2drb_t out[SDAP_MAX_QFI], int *default_drb);\n\nvoid nr_sdap_entity_update_qos_flows(")
@@ -155,10 +157,12 @@ gen.write_text(f)
 subprocess.run(["cc","-std=gnu11","-O1","-g","-Wall","-Wextra","-fsanitize=address,undefined","-fno-omit-frame-pointer","-fno-pie","-no-pie","-pthread",str(gen),"-o",str(out/"sync")],check=True)
 log=subprocess.check_output([str(out/"sync")],text=True,timeout=90)
 print(log,flush=True)
-if "OAI_RC_SDAP_SYNC_COMPONENT_PASS" not in log:
+expected=["mutex_exclusion","concurrent_40000_overrides_60000_reader_iterations","exact_restoration_and_isolation","release_lookup","invalid_read"]
+cases=[l.split()[-1] for l in log.splitlines() if l.startswith("OAI_RC_SDAP_SYNC_CASE ")]
+if cases!=expected or log.splitlines().count("OAI_RC_SDAP_SYNC_COMPONENT_PASS")!=1:
     raise RuntimeError("missing sync proof")
 p.write_text(s)
 h.write_text(header)
-data={"status":"OAI_RC_SDAP_SYNC_COMPONENT_PASS","pin":PIN,"source_sha256":hashlib.sha256(s.encode()).hexdigest(),"header_sha256":hashlib.sha256(header.encode()).hexdigest(),"extracted_mapping_component":True,"concurrent_read_write_fixture":True,"full_oai_build":False,"entity_lifetime_qualified":False,"rrc_owner_qualified":False,"thread_sanitizer_qualified":False,"live_rc":False,"production_decision":"NO_GO"}
+data={"status":"OAI_RC_SDAP_SYNC_COMPONENT_PASS","pin":PIN,"source_sha256":hashlib.sha256(s.encode()).hexdigest(),"header_sha256":hashlib.sha256(header.encode()).hexdigest(),"extracted_mapping_component":True,"concurrent_read_write_fixture":True,"cases":cases,"full_oai_build":False,"entity_lifetime_qualified":False,"rrc_owner_qualified":False,"thread_sanitizer_qualified":False,"live_rc":False,"production_decision":"NO_GO"}
 (out/"receipt.json").write_text(json.dumps(data,indent=2)+"\n")
 print(json.dumps(data))

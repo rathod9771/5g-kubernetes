@@ -29,6 +29,11 @@ jobs:
           ref: 31eb466a7d598a7f0a8850b0a7405dca16290b9a
           path: oai-w25
           persist-credentials: false
+      - name: Inventory pinned SDAP lifetime and pointer users
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          python3 scripts/experiments/oran_oai_rc_sdap_sync_lifetime_inventory.py oai-w25 "$RUNNER_TEMP/rc-sync/lifetime-inventory.json"
       - name: Prepare pinned mapping synchronization and run concurrent component
         run: |
           set -euo pipefail
@@ -42,6 +47,7 @@ jobs:
         with:
           name: rc-sdap-sync-${{ github.run_id }}
           path: |
+            ${{ runner.temp }}/rc-sync/lifetime-inventory.json
             ${{ runner.temp }}/rc-sync/receipt.json
             ${{ runner.temp }}/rc-sync/sync.c
             ${{ runner.temp }}/rc-sync.patch

@@ -66,7 +66,7 @@ int main(void)
   puts("OAI_RC_SDAP_SYNC_CASE exact_restoration_and_isolation");
   nr_sdap_release_drb(101,3,1);
   qfi2drb_t raw;int resolved;
-  assert(oran_rc_gnb_packet_view(&primary,4,&raw,&resolved)&&raw.drb_id==0&&resolved==1);
+  assert(oran_rc_gnb_packet_view(&primary,4,&raw,&resolved)&&raw.drb_id==0&&raw.entity_role==0&&resolved==1);
   puts("OAI_RC_SDAP_SYNC_CASE release_lookup");
   assert(!oran_rc_gnb_packet_view(&primary,64,&raw,&resolved));
   assert(!nr_sdap_rc_copy_gnb_map(NULL,primary.qfi2drb_table,&resolved));
