@@ -1,0 +1,48 @@
+name: O-RAN OAI RC E1 mapping adapter ABI
+on:
+  push:
+    branches: [experiment/oran-conformance-20261210]
+    paths:
+      - .github/workflows/oran-oai-rc-e1-adapter.yml
+      - scripts/experiments/oran_oai_rc_e1_adapter.h
+      - scripts/experiments/oran_oai_rc_e1_adapter_test.c
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  adapter:
+    if: github.ref == 'refs/heads/experiment/oran-conformance-20261210'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: OPENAIRINTERFACE/openairinterface5g
+          ref: 31eb466a7d598a7f0a8850b0a7405dca16290b9a
+          path: oai-w25
+          persist-credentials: false
+      - name: Compile adapter against actual pinned E1 types and test
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git -C oai-w25 rev-parse HEAD)" = 31eb466a7d598a7f0a8850b0a7405dca16290b9a
+          sudo apt-get update -qq
+          sudo apt-get install -y libsctp-dev
+          cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -fno-pie -no-pie -I oai-w25 -I oai-w25/openair2/COMMON scripts/experiments/oran_oai_rc_e1_adapter_test.c -o "$RUNNER_TEMP/rc-e1-adapter"
+          "$RUNNER_TEMP/rc-e1-adapter" | tee "$RUNNER_TEMP/rc-e1-adapter.log"
+          grep -Fx 'OAI_RC_E1_ADAPTER_PASS cases=24' "$RUNNER_TEMP/rc-e1-adapter.log"
+          sha256sum oai-w25/openair2/COMMON/e1ap_messages_types.h scripts/experiments/oran_oai_rc_e1_adapter.h scripts/experiments/oran_oai_rc_e1_adapter_test.c > "$RUNNER_TEMP/rc-e1-adapter.sha256"
+          test -z "$(git -C oai-w25 status --porcelain)"
+          printf '%s\n' '{"status":"OAI_RC_E1_ADAPTER_ABI_PASS","cases":24,"live_e1_dispatch":false,"live_rrc_completion":false,"exclusive_ownership_qualified":false,"production_decision":"NO_GO"}' > "$RUNNER_TEMP/rc-e1-adapter.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: oran-rc-e1-adapter-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/rc-e1-adapter.log
+            ${{ runner.temp }}/rc-e1-adapter.sha256
+            ${{ runner.temp }}/rc-e1-adapter.json
+          if-no-files-found: warn
