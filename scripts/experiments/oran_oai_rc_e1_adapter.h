@@ -53,13 +53,16 @@ static inline bool oran_rc_build_e1(const oran_rc_snapshot *s,bool reverse,oran_
  out->req.gNB_cu_cp_ue_id=s->cp;out->req.gNB_cu_up_ue_id=s->up;
  out->req.numPDUSessionsMod=1;out->req.pduSessionMod=&out->pdu;
  out->pdu.sessionId=s->session;out->pdu.numDRB2Modify=2;
- out->pdu.DRBnGRanModList[0].id=s->source;
- out->pdu.DRBnGRanModList[1].id=s->target;
+ /* Apply the destination override first in each direction. The pinned
+  * CU-UP loops in list order and SDAP removes only currently mapped QFIs.
+  * This avoids a transient unmapped moved QFI, not a concurrency guarantee. */
+ out->pdu.DRBnGRanModList[0].id=reverse?s->source:s->target;
+ out->pdu.DRBnGRanModList[1].id=reverse?s->target:s->source;
  for(int i=0;i<s->count;i++){
    long drb=s->flow[i].drb;
    if(!reverse&&s->flow[i].qos.qfi==s->moved)drb=s->target;
    if(drb!=s->source&&drb!=s->target)continue;
-   DRB_nGRAN_to_mod_t *d=&out->pdu.DRBnGRanModList[drb==s->source?0:1];
+   DRB_nGRAN_to_mod_t *d=&out->pdu.DRBnGRanModList[drb==out->pdu.DRBnGRanModList[0].id?0:1];
    d->qosFlows[d->numQosFlowsMod++]=s->flow[i].qos;
  }
  return true;
