@@ -1,0 +1,5 @@
+# Five-family historical native restoration acceptance — 2026-12-14
+
+The three exact CI receipts are retained as raw JSON strings with SHA-256 pins in the acceptance module. Runs 48704753456 (DU/UE replacement), 48708107426 (CU/DU/UE replacement), and 48723369598 (disposable Kubernetes signaling) completed successfully on GitHub-hosted runners. No live Dell fault or recovery is performed. This checks historical supporting evidence against the existing five-family restoration requirements, not a current incident. DU/CU replacement evidence includes fresh signaling, NAS/PDU and bidirectional G-PDU/ICMP. The Kubernetes receipt has setup outcomes but no UE or user-plane proof. None of these receipts qualifies current incident causality, fault detection, approval, cooldown, rollback, continuous stability, or actual planner-selected recovery; raw PCAPs were not retrieved. No native F1-C/NGAP isolated failure or AMF recovery is demonstrated by these three receipts. The current planner remains disabled. Other 18 scenarios remain deferred.
+
+Run from repo root: `python3 -B -m scripts.assurance.l3_r41_five_acceptance --verify-historical`.

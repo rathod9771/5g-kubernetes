@@ -1,0 +1,329 @@
+{
+  "classifier": {
+    "alarms_emitted": 0,
+    "authenticated_protocol_failures": 0,
+    "confirmed_root_causes": 0,
+    "incidents_modified": 0,
+    "input_origin": "LOCAL_READ_ONLY_COLLECTION",
+    "journal_writes": 0,
+    "kubernetes_mutations": 0,
+    "policy_count": 44,
+    "recovery_executor": "DISABLED",
+    "role_binding_qualified": true,
+    "scenario_count": 23,
+    "scenarios": [
+      {
+        "alarm_policy": "DUUnavailable",
+        "cause_candidates": [],
+        "missing_evidence": "READINESS_ONLY_NOT_END_TO_END_SERVICE_PROOF",
+        "observed_conditions": [
+          "NONZERO_ACCUMULATED_CONTAINER_RESTARTS"
+        ],
+        "root_cause_confirmed": false,
+        "scenario": "du_failure",
+        "status": "NOT_TRIGGERED_IN_BOUND_SNAPSHOT"
+      },
+      {
+        "alarm_policy": "CUUnavailable",
+        "cause_candidates": [],
+        "missing_evidence": "READINESS_ONLY_NOT_END_TO_END_SERVICE_PROOF",
+        "observed_conditions": [
+          "NONZERO_ACCUMULATED_CONTAINER_RESTARTS"
+        ],
+        "root_cause_confirmed": false,
+        "scenario": "cu_failure",
+        "status": "NOT_TRIGGERED_IN_BOUND_SNAPSHOT"
+      },
+      {
+        "alarm_policy": "F1AssociationLost",
+        "cause_candidates": [],
+        "missing_evidence": "CURRENT_F1_ASSOCIATION_AND_AUTHENTICATED_PROCEDURE_REQUIRED",
+        "observed_conditions": [],
+        "root_cause_confirmed": false,
+        "scenario": "f1_loss",
+        "status": "NOT_OBSERVABLE"
+      },
+      {
+        "alarm_policy": "NGAPAssociationLost",
+        "cause_candidates": [],
+        "missing_evidence": "CURRENT_N2_ASSOCIATION_AND_AUTHENTICATED_PROCEDURE_REQUIRED",
+        "observed_conditions": [],
+        "root_cause_confirmed": false,
+        "scenario": "ngap_loss",
+        "status": "NOT_OBSERVABLE"
+      },
+      {
+        "alarm_policy": "AMFUnavailable",
+        "cause_candidates": [],
+        "missing_evidence": "READINESS_ONLY_NOT_END_TO_END_SERVICE_PROOF",
+        "observed_conditions": [
+          "NONZERO_ACCUMULATED_CONTAINER_RESTARTS"
+        ],
+        "root_cause_confirmed": false,
+        "scenario": "amf_unavailable",
+        "status": "NOT_TRIGGERED_IN_BOUND_SNAPSHOT"
+      },
+      {
+        "alarm_policy": "UPFUnavailable",
+        "cause_candidates": [],
+        "missing_evidence": "BOUND_UPF_IDENTITY_AND_N3_N4_N6_EVIDENCE_REQUIRED",
+        "observed_conditions": [],
+        "root_cause_confirmed": false,
+        "scenario": "upf_unavailable",
+        "status": "NOT_OBSERVABLE"
+      },
+      {
+        "alarm_policy": "HostCPUContentionHigh",
+        "cause_candidates": [],
+        "missing_evidence": "HOST_BOUND_THRESHOLD_WINDOW_AND_SERVICE_IMPACT_REQUIRED",
+        "observed_conditions": [],
+        "root_cause_confirmed": false,
+        "scenario": "cpu_overload",
+        "status": "NOT_OBSERVABLE"
+      },
+      {
+        "alarm_policy": "KubernetesMemoryPressure",
+        "cause_candidates": [],
+        "missing_evidence": "NODE_CONDITION_SNAPSHOT_ONLY",
+        "observed_conditions": [],
+        "root_cause_confirmed": false,
+        "scenario": "memory_pressure",
+        "status": "NOT_TRIGGERED_IN_BOUND_SNAPSHOT"
+      },
+      {
+        "alarm_policy": "FogProcessingLatencyHigh",
+        "cause_candidates": [],
+        "missing_evidence": "BOUND_FOG_LATENCY_WINDOW_AND_RESOURCE_CORRELATION_REQUIRED",
+        "observed_conditions": [],
+        "root_cause_confirmed": false,
+        "scenario": "fog_latency",
+        "status": "NOT_OBSERVABLE"
+      },
+      {
+        "alarm_policy": "OSMLifecycleOperationFailed",
+        "cause_candidates": [],
+        "missing_evidence": "OWNED_OPERATION_FAILURE_TIME_AND_ERROR_CONTEXT_REQUIRED",
+        "observed_conditions": [],
+        "root_cause_confirmed": false,
+        "scenario": "osm_failure",
+        "status": "NOT_OBSERVABLE"
+      },
+      {
+        "alarm_policy": "MonitoringPipelineDegraded",
+        "cause_candidates": [],
+        "missing_evidence": "TARGET_SCRAPES_ONLY_NOT_ALL_MONITORING_FUNCTIONS",
+        "observed_conditions": [],
+        "root_cause_confirmed": false,
+        "scenario": "monitoring_loss",
+        "status": "NOT_TRIGGERED_IN_BOUND_SNAPSHOT"
+      },
+      {
+        "alarm_policy": "KubernetesNodeNotReady",
+        "cause_candidates": [],
+        "missing_evidence": "NODE_CONDITION_SNAPSHOT_ONLY",
+        "observed_conditions": [],
+        "root_cause_confirmed": false,
+        "scenario": "node_failure",
+        "status": "NOT_TRIGGERED_IN_BOUND_SNAPSHOT"
+      },
+      {
+        "alarm_policy": "PodCrashLoop",
+        "cause_candidates": [],
+        "missing_evidence": "BOUND_CU_DU_AMF_ONLY;PROCESS_EXIT_REASON_NOT_AVAILABLE",
+        "observed_conditions": [],
+        "root_cause_confirmed": false,
+        "scenario": "crash_loops",
+        "status": "NOT_TRIGGERED_IN_BOUND_SNAPSHOT"
+      },
+      {
+        "alarm_policy": "NetworkCongestion",
+        "cause_candidates": [],
+        "missing_evidence": "INTERFACE_BOUND_LOSS_QUEUE_AND_LATENCY_WINDOW_REQUIRED",
+        "observed_conditions": [],
+        "root_cause_confirmed": false,
+        "scenario": "network_congestion",
+        "status": "NOT_OBSERVABLE"
+      },
+      {
+        "alarm_policy": "EmergencyServiceProtection",
+        "cause_candidates": [],
+        "missing_evidence": "AUTHORITATIVE_PROTECTION_STATE_REQUIRED",
+        "observed_conditions": [],
+        "root_cause_confirmed": false,
+        "scenario": "protected_emergency_policy",
+        "status": "NOT_OBSERVABLE"
+      },
+      {
+        "alarm_policy": "UERegistrationFailureRateHigh",
+        "cause_candidates": [],
+        "missing_evidence": "CORRELATED_REGISTRATION_ATTEMPT_AND_OUTCOME_REQUIRED",
+        "observed_conditions": [],
+        "root_cause_confirmed": false,
+        "scenario": "registration_failures",
+        "status": "NOT_OBSERVABLE"
+      },
+      {
+        "alarm_policy": "RANProtocolErrorRateHigh",
+        "cause_candidates": [],
+        "missing_evidence": "CORRELATED_NAS_AUTHENTICATION_TRANSACTION_REQUIRED",
+        "observed_conditions": [],
+        "root_cause_confirmed": false,
+        "scenario": "nas_auth_failure",
+        "status": "NOT_OBSERVABLE"
+      },
+      {
+        "alarm_policy": "PDUSessionFailureRateHigh",
+        "cause_candidates": [],
+        "missing_evidence": "CORRELATED_NAS_SM_AND_PFCP_TRANSACTION_REQUIRED",
+        "observed_conditions": [],
+        "root_cause_confirmed": false,
+        "scenario": "pdu_failure",
+        "status": "NOT_OBSERVABLE"
+      },
+      {
+        "alarm_policy": "PFCPAssociationLost",
+        "cause_candidates": [],
+        "missing_evidence": "BOUND_N4_ASSOCIATION_AND_PFCP_TRANSACTION_REQUIRED",
+        "observed_conditions": [],
+        "root_cause_confirmed": false,
+        "scenario": "pfcp_failure",
+        "status": "NOT_OBSERVABLE"
+      },
+      {
+        "alarm_policy": "UPFUserPlaneDegraded",
+        "cause_candidates": [],
+        "missing_evidence": "SESSION_BOUND_N3_N6_FORWARDING_EVIDENCE_REQUIRED",
+        "observed_conditions": [],
+        "root_cause_confirmed": false,
+        "scenario": "gtpu_interruption",
+        "status": "NOT_OBSERVABLE"
+      },
+      {
+        "alarm_policy": "SBIRequestFailureRateHigh",
+        "cause_candidates": [],
+        "missing_evidence": "BOUND_NF_REQUEST_TIMEOUT_AND_DEPENDENCY_EVIDENCE_REQUIRED",
+        "observed_conditions": [],
+        "root_cause_confirmed": false,
+        "scenario": "sbi_timeout",
+        "status": "NOT_OBSERVABLE"
+      },
+      {
+        "alarm_policy": "KubernetesDiskPressure",
+        "cause_candidates": [],
+        "missing_evidence": "NODE_CONDITION_SNAPSHOT_ONLY",
+        "observed_conditions": [],
+        "root_cause_confirmed": false,
+        "scenario": "disk_pressure",
+        "status": "NOT_TRIGGERED_IN_BOUND_SNAPSHOT"
+      },
+      {
+        "alarm_policy": "ContainerOOMKilled",
+        "cause_candidates": [],
+        "missing_evidence": "TERMINATION_TIMESTAMP_AND_CONTAINER_IDENTITY_REQUIRED",
+        "observed_conditions": [],
+        "root_cause_confirmed": false,
+        "scenario": "oom",
+        "status": "NOT_OBSERVABLE"
+      }
+    ],
+    "scheduled_collection_changed": false,
+    "schema": "l3-r41.1-readonly-cause-classification-v1",
+    "source_authenticated_by_classifier": false
+  },
+  "conntrack": {
+    "alarms_emitted": 0,
+    "authenticated_protocol_failures": 0,
+    "confirmed_root_causes": 0,
+    "conntrack_read_statuses": [
+      "CONNTRACK_READ_COMPLETE",
+      "CONNTRACK_READ_COMPLETE"
+    ],
+    "input_origin": "LOCAL_READ_ONLY_COLLECTION",
+    "journal_writes": 0,
+    "kubernetes_mutations": 0,
+    "limitations": [
+      "IPV4_SINGLE_ADDRESS_DNAT_ONLY",
+      "CONNTRACK_STATE_NOT_PACKET_CAPTURE_OR_PROCESS_OWNERSHIP",
+      "NO_AUTHENTICATED_PROTOCOL_PROCEDURE",
+      "NON_ATOMIC_SNAPSHOTS",
+      "NOT_MERGED_INTO_CLASSIFIER"
+    ],
+    "local_node_binding_qualified": true,
+    "paths": [
+      {
+        "alarm_policy": "F1AssociationLost",
+        "api_transport_status": "SERVICE_PATH_HYPOTHESIS_ONLY",
+        "conntrack_samples": [
+          "EXACT_ESTABLISHED_ASSURED_DNAT_TUPLE",
+          "EXACT_ESTABLISHED_ASSURED_DNAT_TUPLE"
+        ],
+        "nat_mapping_verified_in_sampled_conntrack": true,
+        "nat_status": "CONNTRACK_DNAT_TUPLE_MATCH_OBSERVED_TWICE",
+        "protocol_status": "NOT_OBSERVABLE",
+        "root_cause_confirmed": false,
+        "scenario": "f1_loss",
+        "tuple_consistent": true
+      },
+      {
+        "alarm_policy": "NGAPAssociationLost",
+        "api_transport_status": "SERVICE_PATH_HYPOTHESIS_ONLY",
+        "conntrack_samples": [
+          "EXACT_ESTABLISHED_ASSURED_DNAT_TUPLE",
+          "EXACT_ESTABLISHED_ASSURED_DNAT_TUPLE"
+        ],
+        "nat_mapping_verified_in_sampled_conntrack": true,
+        "nat_status": "CONNTRACK_DNAT_TUPLE_MATCH_OBSERVED_TWICE",
+        "protocol_status": "NOT_OBSERVABLE",
+        "root_cause_confirmed": false,
+        "scenario": "ngap_loss",
+        "tuple_consistent": true
+      }
+    ],
+    "recovery_executor": "DISABLED",
+    "schema": "l3-r41.3b1b-conntrack-v1",
+    "table_collection_complete": true
+  },
+  "container": {
+    "alarms_emitted": 0,
+    "confirmed_root_causes": 0,
+    "input_origin": "LOCAL_READ_ONLY_COLLECTION",
+    "journal_writes": 0,
+    "kubernetes_mutations": 0,
+    "oom_status": "NO_FRESH_OOM_IN_SAMPLED_STATUS",
+    "recovery_executor": "DISABLED",
+    "role_binding_qualified": true,
+    "roles": [
+      {
+        "cause_candidates": [],
+        "observed_conditions": [],
+        "ready_at_second_sample": true,
+        "restart_delta": 0,
+        "role": "cu",
+        "root_cause_confirmed": false,
+        "status": "NO_CONDITION_IN_SAMPLED_STATUS"
+      },
+      {
+        "cause_candidates": [],
+        "observed_conditions": [],
+        "ready_at_second_sample": true,
+        "restart_delta": 0,
+        "role": "du",
+        "root_cause_confirmed": false,
+        "status": "NO_CONDITION_IN_SAMPLED_STATUS"
+      },
+      {
+        "cause_candidates": [],
+        "observed_conditions": [],
+        "ready_at_second_sample": true,
+        "restart_delta": 0,
+        "role": "amf",
+        "root_cause_confirmed": false,
+        "status": "NO_CONDITION_IN_SAMPLED_STATUS"
+      }
+    ],
+    "sample_interval_seconds": 10.056,
+    "schema": "l3-r41.3a-container-evidence-v1",
+    "scope": "BOUND_CU_DU_AMF_APPLICATION_CONTAINERS_ONLY",
+    "termination_freshness_seconds": 120
+  }
+}
