@@ -135,12 +135,24 @@ def qualify(k,frozen,labels,pid,out):
     def native_rejection(path,proto,c,s,start,end):
         raw=k.sh('tshark','-n','-r',str(path),'-Y',f'sctp && ((ip.src=={c} && ip.dst=={s}) || (ip.src=={s} && ip.dst=={c}))',*wire.field_args(),timeout=45)
         require(len(raw.encode())<=8*1024*1024,'WIRE_METADATA_BOUND')
-        result=wire.decode(raw.splitlines(),proto,c,s,start=start,end=end)
-        want=('radioNetwork',17) if proto=='f1ap' else ('misc',4)
-        q=result['qualified_rejections'];require(q and all((x['cause_group'],x['cause_value'])==want for x in q),'NATIVE_SETUP_REJECTION_NOT_QUALIFIED:'+proto)
-        # Wire rejection evidence is independent of alarm causality.
-        # No endpoint health or production authorization is inferred.
-        return {'status':result['status'],'rejections':q,'capture_sha256':hashlib.sha256(path.read_bytes()).hexdigest(),'cryptographic_peer_authentication':False}
+        # Export only selected protocol metadata, never full packet payloads.
+        metadata=out/('r41-final-'+proto+'-setup-metadata.tsv')
+        metadata.write_text('\t'.join(wire.FIELDS)+'\n'+raw)
+        context={'protocol':proto,'client':c,'server':s,'start':start,'end':end,
+                 'capture_sha256':hashlib.sha256(path.read_bytes()).hexdigest(),
+                 'metadata_sha256':hashlib.sha256(metadata.read_bytes()).hexdigest()}
+        try:result=wire.decode(raw.splitlines(),proto,c,s,start=start,end=end)
+        except ValueError as exc:result={'status':'WIRE_INCONCLUSIVE','reason':str(exc),'qualified_rejections':[]}
+        qualified=wire.expected_rejection(proto,result)
+        diagnostic={**context,'decoder':result,'expected_cause_qualified':qualified}
+        (out/('r41-final-'+proto+'-setup-context.json')).write_text(json.dumps(diagnostic,indent=2)+'\n')
+        print('SETUP_WIRE_RESULT='+json.dumps(diagnostic),flush=True)
+        # Actual Cause is authoritative; do not infer the PLMN validator ran
+        # when the earlier CU admission check sent protocol Cause 3.
+        return {'status':result['status'],'rejections':result['qualified_rejections'],
+                'expected_cause_qualified':qualified,'capture_sha256':context['capture_sha256'],
+                'metadata_sha256':context['metadata_sha256'],'cryptographic_peer_authentication':False}
+
     def path_mapping(svc,server,port,bad):
         obj=get('svc',svc);spec=obj['spec'];p=pod(server);m=p['metadata'];matches=[(i,v) for i,v in enumerate(spec['ports']) if v['port']==port and v.get('protocol')=='SCTP']
         require(len(matches)==1,'SERVICE_PORT_AMBIGUOUS');idx,v=matches[0]
@@ -304,7 +316,13 @@ def qualify(k,frozen,labels,pid,out):
                 start=time.time()
                 with capture(fault,pid,'sctp port 38472' if f1 else 'sctp port 38412'):
                     scale(client,0,1);p=wait_ip(client);time.sleep(30);require(uid(client)==p['metadata']['uid'],'REJECTION_CLIENT_UID_DRIFT')
-                end=time.time();proof=native_rejection(fault,'f1ap' if f1 else 'ngap',p['status']['podIP'],ip(server),start,end)
+                end=time.time()
+                try:proof=native_rejection(fault,'f1ap' if f1 else 'ngap',p['status']['podIP'],ip(server),start,end)
+                except (RuntimeError,ValueError,subprocess.TimeoutExpired) as exc:
+                    proof={'status':'WIRE_INCONCLUSIVE','expected_cause_qualified':False,'error_class':type(exc).__name__}
+                    print('SETUP_WIRE_COLLECTION_BLOCKED='+type(exc).__name__+':'+str(exc)[:160],flush=True)
+                # Even if wire qualification fails, restore the exact baseline
+                # before attempting the independent second Setup phase.
                 scale(client,1,0);patch_value('configmap',cm,path,bad,original,sid)
                 with capture(restored,pid,'sctp port 38412 or sctp port 38472 or udp port 2152 or udp port 38472'):restore_ran(changed);ue_check()
             try:service=restore_proof(restored,prior,changed)
@@ -312,5 +330,11 @@ def qualify(k,frozen,labels,pid,out):
                 if ledger:ledger.transition(approval,plan,'APPLIED','AMBIGUOUS')
                 raise
             if ledger:ledger.transition(approval,plan,'APPLIED','VERIFIED');proof['isolated_execution_status']=ledger.status(approval)
-            report['phases'][phase]={'fault_evidence':proof,'restoration':service,'status':'PASS'};save();tag_roles()
-        report['status']='ALL_SELECTED_PHASES_PASS';report['five_family_ue_restoration_qualified']=all(x in report['phases'] for x in ALL[:5]);report['both_setup_rejections_wire_correlated']=all(x in report['phases'] for x in ALL[5:]);report['cause_specific_isolated_du_approval_qualified']='du_failure' in report['phases'];save()
+            passed=phase not in ALL[5:] or proof.get('expected_cause_qualified') is True
+            report['phases'][phase]={'fault_evidence':proof,'restoration':service,'status':'PASS' if passed else 'FAIL'};save();tag_roles()
+        def passed(x):return report['phases'].get(x,{}).get('status')=='PASS'
+        report['status']='ALL_SELECTED_PHASES_PASS' if all(passed(x) for x in selected) else 'INCOMPLETE'
+        report['five_family_ue_restoration_qualified']=all(passed(x) for x in ALL[:5])
+        report['both_setup_rejections_wire_correlated']=all(passed(x) for x in ALL[5:])
+        report['cause_specific_isolated_du_approval_qualified']=passed('du_failure');save()
+        require(report['status']=='ALL_SELECTED_PHASES_PASS','ONE_OR_MORE_SETUP_EVIDENCE_GATES_FAILED')

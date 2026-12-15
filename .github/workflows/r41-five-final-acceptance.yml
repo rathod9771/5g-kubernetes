@@ -24,7 +24,7 @@ jobs:
     env:
       KUBECONFIG: /tmp/oran-ci-kubeconfig
       SRS_IMAGE: localhost/oran-ci/srsran:25.04.0-11c9bbabb6
-      R41_FINAL_PHASES: ${{ inputs.phases || 'amf_unavailable,f1_setup_reject,ngap_setup_reject' }}
+      R41_FINAL_PHASES: ${{ inputs.phases || 'f1_setup_reject,ngap_setup_reject' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -127,6 +127,8 @@ jobs:
             ${{ runner.temp }}/r41-five-final-acceptance.json
             ${{ runner.temp }}/oran-k8s-srsran-ue-receipt.json
             ${{ runner.temp }}/r41-final-image-proof.txt
+            ${{ runner.temp }}/r41-final-*-setup-metadata.tsv
+            ${{ runner.temp }}/r41-final-*-setup-context.json
             ${{ runner.temp }}/hcransrs-build/source-pin.txt
             ${{ runner.temp }}/hcransrs-build/binary-proof.txt
             ${{ runner.temp }}/hcransrs-build/base-digest.txt

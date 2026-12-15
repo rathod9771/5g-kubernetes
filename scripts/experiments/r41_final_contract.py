@@ -16,6 +16,14 @@ class Wire(unittest.TestCase):
     def decode(self,rows,proto='f1ap'):return w.decode(rows,proto,C,S,start=T,end=T+30)
     def test_f1_rejection(self):
         r=self.decode(wire_rows('f1ap'));self.assertEqual(r['status'],'WIRE_CORRELATED_SETUP_REJECTION');self.assertEqual(r['qualified_rejections'][0]['cause_value'],17);self.assertEqual(r['qualified_rejections'][0]['time_to_wait_seconds'],5)
+    def test_native_receiver_state_rejection(self):
+        rows=change(wire_rows('f1ap'),3,'f1ap.radioNetwork','')
+        rows=change(rows,3,'f1ap.protocol',3)
+        r=self.decode(rows);self.assertTrue(w.expected_rejection('f1ap',r))
+        self.assertEqual(r['qualified_rejections'][0]['cause_label'],'message-not-compatible-with-receiver-state')
+        self.assertFalse(w.expected_rejection('ngap',r))
+        self.assertFalse(w.expected_rejection('f1ap',self.decode(change(rows,3,'sctp.verification_tag',999))))
+        self.assertFalse(w.expected_rejection('f1ap',self.decode(change(rows,3,'f1ap.protocol',4))))
     def test_ng_rejection(self):self.assertEqual(self.decode(wire_rows('ngap'),'ngap')['qualified_rejections'][0]['cause_label'],'unknown-plmn-or-snpn')
     def test_wrong_tag_tid_ppid_or_cause(self):
         for k,v in [('sctp.verification_tag',333),('f1ap.TransactionID',3),('sctp.data_payload_proto_id',60),('f1ap.radioNetwork',255),('f1ap.misc',4)]:

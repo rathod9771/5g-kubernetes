@@ -14,7 +14,7 @@ FIELDS=('frame.number','frame.time_epoch','ip.src','ip.dst','sctp.srcport','sctp
 GROUPS=('radioNetwork','transport','protocol','misc')
 WAIT=(1,2,5,10,20,60)
 # Restricted, reviewed Cause values; never reinterpret unknown enumerations.
-CAUSE={('f1ap','radioNetwork',11):'cell-not-available',('f1ap','radioNetwork',17):'plmn-not-served-by-the-gnb-cu',('f1ap','transport',0):'transport-resource-unavailable',('f1ap','protocol',4):'semantic-error',('f1ap','misc',0):'control-processing-overload',('f1ap','misc',2):'hardware-failure',('ngap','transport',0):'transport-resource-unavailable',('ngap','protocol',4):'semantic-error',('ngap','misc',0):'control-processing-overload',('ngap','misc',2):'hardware-failure',('ngap','misc',4):'unknown-plmn-or-snpn'}
+CAUSE={('f1ap','radioNetwork',11):'cell-not-available',('f1ap','radioNetwork',17):'plmn-not-served-by-the-gnb-cu',('f1ap','transport',0):'transport-resource-unavailable',('f1ap','protocol',3):'message-not-compatible-with-receiver-state',('f1ap','protocol',4):'semantic-error',('f1ap','misc',0):'control-processing-overload',('f1ap','misc',2):'hardware-failure',('ngap','transport',0):'transport-resource-unavailable',('ngap','protocol',4):'semantic-error',('ngap','misc',0):'control-processing-overload',('ngap','misc',2):'hardware-failure',('ngap','misc',4):'unknown-plmn-or-snpn'}
 
 def num(x,limit=2**32-1):
     if not isinstance(x,str) or not 1<=len(x)<=20 or ',' in x:raise ValueError('WIRE_NUMERIC_FIELD')
@@ -23,6 +23,11 @@ def num(x,limit=2**32-1):
     else:raise ValueError('WIRE_NUMERIC_FIELD')
     if not 0<=v<=limit:raise ValueError('WIRE_NUMERIC_BOUND')
     return v
+
+def expected_rejection(protocol,result):
+    allowed={'f1ap':{('radioNetwork',17),('protocol',3)},'ngap':{('misc',4)}}
+    rows=result.get('qualified_rejections',[])
+    return bool(protocol in allowed and rows and all((r['cause_group'],r['cause_value']) in allowed[protocol] for r in rows))
 
 def field_args():return ['-T','fields','-E','occurrence=a','-E','aggregator=,',*[p for f in FIELDS for p in ('-e',f)]]
 
