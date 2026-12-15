@@ -1,0 +1,93 @@
+name: O-RAN OAI direct transaction response routing
+on:
+  push:
+    branches: [experiment/oran-conformance-20261210]
+    paths:
+      - .github/workflows/oran-oai-rc-direct-route.yml
+      - scripts/experiments/oran_oai_rc_direct_*
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  component:
+    if: github.ref == 'refs/heads/experiment/oran-conformance-20261210'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: OPENAIRINTERFACE/openairinterface5g
+          ref: 31eb466a7d598a7f0a8850b0a7405dca16290b9a
+          path: oai-w25
+          persist-credentials: false
+      - name: Qualify actual E1 ABI and exact per-call route
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          sudo apt-get update -qq
+          sudo apt-get install -y libsctp-dev
+          python3 scripts/experiments/oran_oai_rc_direct_patch.py oai-w25 "$RUNNER_TEMP/rc-direct-source.json"
+          git -C oai-w25 diff --check
+          cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -fno-pie -no-pie -I oai-w25 -I oai-w25/openair2/COMMON -I oai-w25/openair2/LAYER2/nr_pdcp -I "$RUNNER_TEMP" scripts/experiments/oran_oai_rc_direct_test.c -o "$RUNNER_TEMP/rc-direct-test"
+          "$RUNNER_TEMP/rc-direct-test" | tee "$RUNNER_TEMP/rc-direct-test.log"
+          grep -Fx 'OAI_RC_DIRECT_COMPONENT_PASS cases=24' "$RUNNER_TEMP/rc-direct-test.log"
+          git -C oai-w25 diff > "$RUNNER_TEMP/rc-direct.patch"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rc-direct-component-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/rc-direct-source.json
+            ${{ runner.temp }}/rc-direct-test.log
+            ${{ runner.temp }}/rc-direct.patch
+          if-no-files-found: warn
+  full-build:
+    if: github.ref == 'refs/heads/experiment/oran-conformance-20261210'
+    needs: component
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare combined pinned source
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          SRC="$RUNNER_TEMP/oai-w25-rc-preview"
+          git init -q "$SRC"
+          git -C "$SRC" remote add origin https://github.com/OPENAIRINTERFACE/openairinterface5g.git
+          git -C "$SRC" fetch --depth 1 origin 31eb466a7d598a7f0a8850b0a7405dca16290b9a
+          git -C "$SRC" checkout --detach FETCH_HEAD
+          git -C "$SRC" submodule update --init --recursive --depth 1
+          python3 scripts/experiments/oran_oai_w25_preserve_nssai.py "$SRC"
+          python3 scripts/experiments/oran_oai_rc_rrc_preview.py "$SRC" "$RUNNER_TEMP/rc-preview-source.json"
+          python3 scripts/experiments/oran_oai_rc_direct_patch.py "$SRC" "$RUNNER_TEMP/rc-direct-source.json"
+          git -C "$SRC" diff --check
+          git -C "$SRC" diff > "$RUNNER_TEMP/rc-direct-full.patch"
+      - name: Compile actual CU-UP direct routing change in full OAI
+        run: |
+          set -euo pipefail
+          bash scripts/experiments/oran_oai_rc_preview_build_retry.sh "$RUNNER_TEMP/oai-w25-rc-preview"
+          cid="$(docker create oran-w25-rc-preview:local)"
+          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+          docker cp "$cid:/oai-ran/cmake_targets/ran_build/build/nr-softmodem" "$RUNNER_TEMP/nr-softmodem-direct"
+          sha256sum "$RUNNER_TEMP/nr-softmodem-direct" > "$RUNNER_TEMP/rc-direct-binary.sha256"
+          strings "$RUNNER_TEMP/nr-softmodem-direct" > "$RUNNER_TEMP/rc-direct-strings.txt"
+          grep -F 'OAI_RC_PREVIEW_CANDIDATE' "$RUNNER_TEMP/rc-direct-strings.txt"
+          grep -F 'OAI_NSSAI_PRESERVED session=' "$RUNNER_TEMP/rc-direct-strings.txt"
+          printf '%s\n' '{"status":"OAI_RC_DIRECT_FULL_BUILD_PASS","live_caller":false,"live_rc":false,"production_decision":"NO_GO"}' > "$RUNNER_TEMP/rc-direct-build.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rc-direct-full-build-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/rc-direct-source.json
+            ${{ runner.temp }}/rc-direct-full.patch
+            ${{ runner.temp }}/rc-direct-binary.sha256
+            ${{ runner.temp }}/rc-direct-build.json
+            ${{ runner.temp }}/rc-preview-build-*.log
+          if-no-files-found: warn
