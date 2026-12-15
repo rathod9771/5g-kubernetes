@@ -16,6 +16,7 @@ class Phase(Enum):
     E1_FORWARD=auto()
     RRC_FORWARD=auto()
     E1_ROLLBACK=auto()
+    VERIFY_ROLLBACK=auto()
     COMMITTED=auto()
     ROLLED_BACK=auto()
     REJECTED=auto()
@@ -79,6 +80,7 @@ class Transaction:
         if reverse:
             # RRC state was independently proven unchanged before rollback;
             # still require post-rollback complete mapping evidence.
+            self.phase=Phase.VERIFY_ROLLBACK
             return "VERIFY_ROLLBACK"
         self.phase=Phase.RRC_FORWARD
         return "REQUEST_RRC"
@@ -103,14 +105,14 @@ class Transaction:
         return "COMMIT"
     def verify_rollback(self,identity,token,observed,ue_observed,quiescent,reverse_response_proven):
         if not self.owned(identity,token): return "IGNORE_UNRELATED"
-        if self.phase!=Phase.E1_ROLLBACK: return "IGNORE_OUT_OF_PHASE"
+        if self.phase!=Phase.VERIFY_ROLLBACK: return "IGNORE_OUT_OF_PHASE"
         try: good=snapshot(observed)==self.before and snapshot(ue_observed)==self.before
         except ValueError: good=False
         if not (good and quiescent and reverse_response_proven): return self.hold()
         self.phase=Phase.ROLLED_BACK
         return "ROLLED_BACK"
     def timeout(self):
-        if self.phase in (Phase.E1_FORWARD,Phase.RRC_FORWARD,Phase.E1_ROLLBACK): return self.hold()
+        if self.phase in (Phase.E1_FORWARD,Phase.RRC_FORWARD,Phase.E1_ROLLBACK,Phase.VERIFY_ROLLBACK): return self.hold()
         return "IGNORE_TERMINAL"
 
 I=Identity(1,1,1,1)
@@ -158,7 +160,15 @@ class Cases(unittest.TestCase):
         self.assertEqual(t.verify_rollback(I,t.token,B,B,True,True),"ROLLED_BACK")
     def test_rollback_not_assumed(self):
         t=self.start();self.rollback(t)
+        self.assertEqual(t.verify_rollback(I,t.token,B,B,True,True),"IGNORE_OUT_OF_PHASE")
+        self.assertEqual(t.e1(I,t.token,t.affected(B),True),"VERIFY_ROLLBACK")
         self.assertEqual(t.verify_rollback(I,t.token,B,B,True,False),"HOLD_NO_RETRY")
+    def test_duplicate_rollback_ack_and_timeout(self):
+        t=self.start();self.rollback(t)
+        self.assertEqual(t.e1(I,t.token,t.affected(B),True),"VERIFY_ROLLBACK")
+        self.assertEqual(t.e1(I,t.token,t.affected(B),True),"IGNORE_OUT_OF_PHASE")
+        self.assertEqual(t.timeout(),"HOLD_NO_RETRY")
+        self.assertEqual(t.verify_rollback(I,t.token,B,B,True,True),"IGNORE_OUT_OF_PHASE")
     def test_rollback_failure(self):
         t=self.start();self.rollback(t);self.assertEqual(t.e1(I,t.token,(),False),"HOLD_NO_RETRY")
     def test_rollback_ue_mismatch(self):
