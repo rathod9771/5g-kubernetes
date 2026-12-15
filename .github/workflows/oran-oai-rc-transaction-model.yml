@@ -1,0 +1,30 @@
+name: O-RAN OAI RC transaction safety model
+on:
+  push:
+    branches: [experiment/oran-conformance-20261210]
+    paths:
+      - .github/workflows/oran-oai-rc-transaction-model.yml
+      - scripts/experiments/oran_oai_rc_transaction_model.py
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  model:
+    if: github.ref == 'refs/heads/experiment/oran-conformance-20261210'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Exercise transaction ownership, completion and rollback policy
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          python3 -m py_compile scripts/experiments/oran_oai_rc_transaction_model.py
+          python3 scripts/experiments/oran_oai_rc_transaction_model.py "$RUNNER_TEMP/rc-transaction-model.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: oran-oai-rc-transaction-model-${{ github.run_id }}
+          path: ${{ runner.temp }}/rc-transaction-model.json
+          if-no-files-found: error

@@ -5,6 +5,7 @@ on:
     paths:
       - .github/workflows/oran-oai-rc-rrc-preview-build.yml
       - scripts/experiments/oran_oai_rc_rrc_preview.py
+      - scripts/experiments/oran_oai_rc_preview_build_retry.sh
   workflow_dispatch:
 permissions:
   contents: read
@@ -12,7 +13,7 @@ jobs:
   build:
     if: github.ref == 'refs/heads/experiment/oran-conformance-20261210'
     runs-on: ubuntu-24.04
-    timeout-minutes: 100
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
         with:
@@ -36,8 +37,7 @@ jobs:
         run: |
           set -euo pipefail
           SRC="$RUNNER_TEMP/oai-w25-rc-preview"
-          docker build --progress=plain -t oran-w25-cu-builder-base:local -f "$SRC/docker/Dockerfile.base.ubuntu" "$SRC"
-          docker build --progress=plain -t oran-w25-rc-preview:local -f scripts/experiments/oran_oai_w25_cu_builder.Dockerfile "$SRC"
+          bash scripts/experiments/oran_oai_rc_preview_build_retry.sh "$SRC"
           cid="$(docker create oran-w25-rc-preview:local)"
           trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
           docker cp "$cid:/oai-ran/cmake_targets/ran_build/build/nr-softmodem" "$RUNNER_TEMP/nr-softmodem-preview"
@@ -58,4 +58,6 @@ jobs:
             ${{ runner.temp }}/rc-preview-submodules.txt
             ${{ runner.temp }}/rc-preview-binary.sha256
             ${{ runner.temp }}/rc-preview-build-receipt.json
+            ${{ runner.temp }}/guami-decoder-fixture.c
+            ${{ runner.temp }}/rc-preview-build-*.log
           if-no-files-found: warn
