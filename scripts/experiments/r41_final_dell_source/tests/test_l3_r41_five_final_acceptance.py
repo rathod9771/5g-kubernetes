@@ -1,0 +1,65 @@
+import copy,unittest
+from scripts.assurance import l3_r41_five_wire as w, l3_r41_five_final_live as live
+from scripts.assurance import l3_r41_five_recovery as five, l3_r41_five_safety as safety
+from scripts.assurance.engine import Engine
+from scripts.assurance.store import Store
+from scripts.assurance.catalog import load_catalog
+from pathlib import Path
+import tempfile
+T=1800000000
+C='10.244.0.4';S='10.244.0.5'
+def wire_rows(proto):
+    port,ppid,prefix=(38472,62,'F1') if proto=='f1ap' else (38412,60,'NG')
+    def row(n,src,dst,sp,dp,tag,chunk,**extras):
+        d={k:'' for k in w.FIELDS};d.update({'frame.number':n,'frame.time_epoch':T+n,'ip.src':src,'ip.dst':dst,'sctp.srcport':sp,'sctp.dstport':dp,'sctp.verification_tag':tag,'sctp.chunk_type':chunk});d.update(extras);return '\t'.join(str(d[k]) for k in w.FIELDS)
+    common={'sctp.data_payload_proto_id':ppid};tid={'f1ap.TransactionID':2} if proto=='f1ap' else {}
+    return [row(1,C,S,49152,port,0,1,**{'sctp.init_initiate_tag':111}),row(2,S,C,port,49152,111,2,**{'sctp.init_initiate_tag':222}),row(3,C,S,49152,port,222,0,**common,**tid,**{'sctp.data_tsn':9,proto+'.'+prefix+'SetupRequest_element':1}),row(4,S,C,port,49152,111,0,**common,**tid,**{'sctp.data_tsn':19,proto+'.'+prefix+'SetupFailure_element':1,proto+'.'+('radioNetwork' if proto=='f1ap' else 'misc'):17 if proto=='f1ap' else 4,proto+'.TimeToWait':2})]
+def change(rows,i,key,val):
+    r=list(rows);a=r[i].split('\t');a[w.FIELDS.index(key)]=str(val);r[i]='\t'.join(a);return r
+class Wire(unittest.TestCase):
+    def decode(self,rows,proto='f1ap'):return w.decode(rows,proto,C,S,start=T,end=T+30)
+    def test_f1_rejection(self):
+        r=self.decode(wire_rows('f1ap'));self.assertEqual(r['status'],'WIRE_CORRELATED_SETUP_REJECTION');self.assertEqual(r['qualified_rejections'][0]['cause_value'],17);self.assertEqual(r['qualified_rejections'][0]['time_to_wait_seconds'],5)
+    def test_ng_rejection(self):self.assertEqual(self.decode(wire_rows('ngap'),'ngap')['qualified_rejections'][0]['cause_label'],'unknown-plmn-or-snpn')
+    def test_wrong_tag_tid_ppid_or_cause(self):
+        for k,v in [('sctp.verification_tag',333),('f1ap.TransactionID',3),('sctp.data_payload_proto_id',60),('f1ap.radioNetwork',255),('f1ap.misc',4)]:
+            with self.subTest(k=k):self.assertFalse(self.decode(change(wire_rows('f1ap'),3,k,v))['qualified_rejections'])
+    def test_missing_handshake(self):self.assertFalse(self.decode(wire_rows('f1ap')[2:])['qualified_rejections'])
+    def test_success_conflict(self):
+        a=wire_rows('f1ap');b=change(a,3,'f1ap.F1SetupFailure_element','');b=change(b,3,'f1ap.F1SetupResponse_element',1);self.assertFalse(self.decode(a+[b[-1]])['qualified_rejections'])
+    def test_duplicate_dedup(self):
+        a=wire_rows('f1ap');self.assertEqual(len(self.decode(a+a)['qualified_rejections']),1)
+    def test_wrong_peer(self):self.assertFalse(self.decode(change(wire_rows('f1ap'),3,'ip.src','10.244.0.9'))['qualified_rejections'])
+    def test_out_of_order(self):self.assertFalse(self.decode(change(wire_rows('f1ap'),3,'frame.time_epoch',T+2.5))['qualified_rejections'])
+    def test_wait_unknown(self):self.assertFalse(self.decode(change(wire_rows('f1ap'),3,'f1ap.TimeToWait',9))['qualified_rejections'])
+class Live(unittest.TestCase):
+    def test_real_engine_and_transport_context(self):
+        with tempfile.TemporaryDirectory() as t:
+            j=Path(t)/'j.sqlite';now=[T-60];e=Engine(Store(j),load_catalog(),lambda:now[0]);e.control('OBSERVE_ONLY',emergency_stop=False)
+            for at in range(T-60,T+1,10):
+                now[0]=at;e.ingest({'alarm_type':'F1AssociationLost','cluster':'cluster','namespace':five.NS,'resource':'du-uid/f1c/cu-uid','service':'ran','node':'node','timestamp':at,'source':'test','observations':{'resource_uid':'du-uid','f1_association':False,'pod_ready':True}})
+            snap=safety.read_snapshot(j);ev={r:{'uid':r+'-uid','name':r,'service':'core' if r=='amf' else 'ran','facts':{'pod_ready':True,'node_ready':True}} for r in ('du','cu','amf')}
+            scope=dict(now=T+1,cluster='cluster',service='ran',core_service='core')
+            result=safety.review_with_safety(snap,ev,**scope);network={'paths':[{'scenario':'f1_loss','api_transport_status':'SERVICE_PATH_HYPOTHESIS_ONLY','nat_status':'CONNTRACK_DNAT_TUPLE_MATCH_OBSERVED_TWICE','nat_mapping_verified_in_sampled_conntrack':True}]}
+            r=live.qualify_context(result,snap,ev,network,**scope);d=r['decisions'][0];self.assertTrue(d['live_transport_context'][0]['association_loss_contradicted_by_current_sample']);self.assertFalse(r['execution_allowed']);self.assertIn('CURRENT_TRANSPORT_ESTABLISHED_RECHECK_INCIDENT',d['blockers'])
+            evbad=copy.deepcopy(ev);evbad['cu']['uid']='wrong';r=live.qualify_context(safety.review_with_safety(snap,evbad,**scope),snap,evbad,network,**scope);self.assertFalse(r['decisions'][0]['live_transport_context'][0]['incident_peer_scope_bound'])
+    def test_empty_capture(self):
+        result={'decisions':[]};r=live.bind_rejections(result,{'alarm':[]},{},{},now=T,cluster='c',service='r',core_service='core');self.assertFalse(r['authenticated_setup_rejection_qualified'])
+
+from scripts.assurance import l3_r41_five_isolated_approval as auth
+class Approval(unittest.TestCase):
+    def test_one_shot_binding_cooldown_and_ambiguity(self):
+        p={k:k+'-value' for k in auth.FIELDS-{'before','after'}};p.update(service='r41-isolated-ran',scenario='du_failure',cause='DU_CRASH_LOOP',recommendation='INVESTIGATE_DU_CRASH_LOOP',operation='RESTORE_ISOLATED_DU_COMMAND',before=['srsdu','-c','/r41-deliberate-missing-config.yaml'],after=['bash','/mnt/srsran/du-init.sh'],source_sha='a'*40)
+        key=b'x'*32
+        with tempfile.TemporaryDirectory() as t:
+            l=auth.Ledger(Path(t)/'claims.sqlite',key);a=auth.sign(p,key,now=T,nonce='n1')
+            for approval,current,now,iso,stop in [({**a,'mac':'x'},p,T+1,True,False),(a,{**p,'target_uid':'wrong'},T+1,True,False),(a,p,T+121,True,False),(a,p,T+1,False,False),(a,p,T+1,True,True)]:
+                with self.assertRaises(PermissionError):l.claim(p,approval,current,now=now,isolated=iso,emergency_stop=stop)
+            self.assertEqual(l.status(a),'NOT_CLAIMED');self.assertEqual(l.claim(p,a,p,now=T+1,isolated=True,emergency_stop=False),auth.digest(p))
+            with self.assertRaises(PermissionError):l.claim(p,a,p,now=T+2,isolated=True,emergency_stop=False)
+            l.transition(a,p,'EXECUTING','APPLIED');l.transition(a,p,'APPLIED','VERIFIED');self.assertEqual(l.status(a),'VERIFIED')
+            q={**p,'incident_id':'other'};b=auth.sign(q,key,now=T+3,nonce='n2')
+            with self.assertRaises(PermissionError):l.claim(q,b,q,now=T+3,isolated=True,emergency_stop=False)
+            q={**q,'scenario':'amf_unavailable'}
+            with self.assertRaises(PermissionError):auth.sign(q,key,now=T,nonce='n3')
+if __name__=='__main__':unittest.main()
