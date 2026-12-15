@@ -1,0 +1,48 @@
+name: O-RAN OAI independent SDAP readback component
+on:
+  push:
+    branches: [experiment/oran-conformance-20261210]
+    paths:
+      - .github/workflows/oran-oai-rc-sdap-readback.yml
+      - scripts/experiments/oran_oai_rc_sdap_readback*
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  readback:
+    if: github.ref == 'refs/heads/experiment/oran-conformance-20261210'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: OPENAIRINTERFACE/openairinterface5g
+          ref: 4941f44043e6dcec81b2041e83dbae4bee6f737d
+          path: oai-w13
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: OPENAIRINTERFACE/openairinterface5g
+          ref: 31eb466a7d598a7f0a8850b0a7405dca16290b9a
+          path: oai-w25
+          persist-credentials: false
+      - name: Independent raw SDAP mapping readback qualification
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          python3 scripts/experiments/oran_oai_rc_sdap_component.py oai-w13 oai-w25 "$RUNNER_TEMP/prior-sdap"
+          python3 scripts/experiments/oran_oai_rc_sdap_readback.py "$RUNNER_TEMP/prior-sdap/sdap_component.c" "$RUNNER_TEMP/rc-readback"
+          test -z "$(git -C oai-w13 status --porcelain)"
+          test -z "$(git -C oai-w25 status --porcelain)"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rc-sdap-readback-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/prior-sdap/receipt.json
+            ${{ runner.temp }}/rc-readback/receipt.json
+            ${{ runner.temp }}/rc-readback/readback.c
+          if-no-files-found: warn
