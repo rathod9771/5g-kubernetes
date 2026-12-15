@@ -1,0 +1,48 @@
+name: O-RAN OAI gNB SDAP mapping synchronization
+on:
+  push:
+    branches: [experiment/oran-conformance-20261210]
+    paths:
+      - .github/workflows/oran-oai-rc-sdap-sync.yml
+      - scripts/experiments/oran_oai_rc_sdap_sync*
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  component:
+    if: github.ref == 'refs/heads/experiment/oran-conformance-20261210'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: OPENAIRINTERFACE/openairinterface5g
+          ref: 4941f44043e6dcec81b2041e83dbae4bee6f737d
+          path: oai-w13
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: OPENAIRINTERFACE/openairinterface5g
+          ref: 31eb466a7d598a7f0a8850b0a7405dca16290b9a
+          path: oai-w25
+          persist-credentials: false
+      - name: Prepare pinned mapping synchronization and run concurrent component
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          python3 scripts/experiments/oran_oai_rc_sdap_component.py oai-w13 oai-w25 "$RUNNER_TEMP/prior-sdap"
+          python3 scripts/experiments/oran_oai_rc_sdap_sync.py oai-w25 "$RUNNER_TEMP/prior-sdap/sdap_component.c" "$RUNNER_TEMP/rc-sync"
+          git -C oai-w25 diff --check
+          git -C oai-w25 diff > "$RUNNER_TEMP/rc-sync.patch"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rc-sdap-sync-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/rc-sync/receipt.json
+            ${{ runner.temp }}/rc-sync/sync.c
+            ${{ runner.temp }}/rc-sync.patch
+          if-no-files-found: warn
