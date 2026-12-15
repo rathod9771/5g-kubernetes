@@ -1,0 +1,14 @@
+# Stage 28C4C closure and 28C4B3B2 source integration preflight
+
+## Runtime evidence
+Run 49464165820 at 849f6088df418951a5d402563a80377e13870fc7 returned OAI_RC_MULTIFLOW_READ_ONLY_CANDIDATE_PASS; offline 49464165824 succeeded. CU binary SHA256 ead5eae7ca0dab545238e5fedeea0e65c95167708d332cec1de39995b6b16ca0; capture SHA256 cd2838e4354fc61b26dc46183024d841d012a0b2644788bffd37ad1243aaea46. UE/PDU session 1/1; 5QI9/QFI1/DRB1, 5QI1/QFI2/DRB2, 5QI2/QFI3/DRB2, 5QI3/QFI4/DRB3. Candidate QFI2 DRB2->DRB3, direction 0; preview left mapping and RRC completions unchanged (2/2). 112 dedicated ICMP N3 observations each direction; independent UDP QFI1/3/4 four roundtrips each, eight observations each direction for each flow. Sustained ping 48/48, post-preview 4/4, CU/DU KPM 30/60, zero restarts, cleanup. Four RC requests and ACKs, no DU RC request. No mutation. Direct NRF only; SCP data path and KPM latency remain unqualified.
+
+## Actual source investigation at OAI pin 31eb466a7d598a7f0a8850b0a7405dca16290b9a
+* openair2/RRC/NR/cucp_cuup_direct.c:19-22 calls e1_bearer_context_modif directly; do not claim E1 wire capture from co-located CU.
+* openair2/RRC/NR/rrc_gNB_NGAP.c:990-999 and 1044-1056 build complete per-DRB override lists; reuse conversion fill_e1_qos_flow_to_setup (283), not an NGAP request or fabricated NAS transaction.
+* openair2/LAYER2/nr_pdcp/cucp_cuup_handler.c:425-445 copies requested QFIs into response and calls nr_sdap_entity_update_qos_flows; the response is not an independent readback. That SDAP function returns void, and returns early if entity absent (openair2/SDAP/nr_sdap/nr_sdap_entity.c:652 onward). Require independent before/after SDAP table proof; do not infer success from echoed list.
+* openair2/RRC/NR/rrc_gNB.c:3216-3336 normal modification response depends on PDU_SESSION_STATUS_TOMODIFY and can generate RRC or send NGAP responses. 2092-2095 RRC_PDUSESSION_MODIFY completion sends NGAP modify response. RC needs distinct local ownership and RRC completion action; never repurpose Core-initiated modification state.
+* 2411-2424 normal E1 helper adds security information; do not reuse it for mapping-only requests without reviewing that behavior. 3670-3677 ITTI response/failure hooks are integration candidates; correlation with actual local owner, UE and association and response lifetime still needs implementation.
+
+## Next gate
+Implement and test independent SDAP readback and mapping-only dispatch/response ownership with the actual direct CU path, including no-entity, unrelated/late response, concurrent NGAP, release and timeout handling. Keep mutation disabled until verified. Then distinct RC RRC transaction/XID path, UE-side mapping and DRB-specific user-plane evidence, explicit reverse and restoration, no spurious NGAP response. Never retry an uncertain transaction. Source audit is not live E1/RRC qualification, nor E2 identity audit. Production NO_GO; no changes to main, HP, Dell or canonical Helm.
