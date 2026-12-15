@@ -12,6 +12,7 @@ import tempfile
 import time
 import yaml
 import oran_k8s_oai_signaling as k
+import oran_multiflow_ci_api as api
 from oran_oai_one_ue import align_core_session
 from oran_oai_direct_nrf import configure_direct_nrf, SBI_NFS
 import oran_k8s_ric_service as rp
@@ -52,7 +53,7 @@ def wait_log(label,pattern,peers,timeout):
     deadline=time.monotonic()+timeout
     while time.monotonic()<deadline:
         k.demand(peers)
-        raw=k.kub("logs","deployment/"+label,check=False)
+        raw=k.kub("logs","deployment/"+label)
         if pattern.search(raw):
             return
         time.sleep(2)
@@ -193,6 +194,7 @@ def main():
     import run_ue_registration as frozen
     registry_check(k.sh("tshark","-G","fields"))
     ns=k.NS
+    api.install(k,Path(os.environ["RUNNER_TEMP"])/"oran-multiflow-api-health.jsonl")
     k.kub("create","namespace",ns)
     labels=["qualification-mongo","qualification-core","oran-oai-cu","oran-oai-du","qualification-ue"]
     out=Path(os.environ["RUNNER_TEMP"])
@@ -326,9 +328,11 @@ exit 1
                 ue_status=k.pod_for("qualification-ue")["status"]["containerStatuses"][0]
                 if ue_status["imageID"]!=ue_id or ue_status["restartCount"]:
                     raise RuntimeError("w50 UE pod image mismatch or restart")
-                wait_log("qualification-ue",re.compile(r"Version:.*3d5e648816bfeea5f7c05f3672fbf174b22c04d7"),labels,60)
+                api.health("ue_started")
+                wait_log("qualification-ue",re.compile(r"Version:.*3d5e648816bfeea5f7c05f3672fbf174b22c04d7"),labels,90)
                 wait_log("qualification-ue",frozen.REG,labels,180)
                 session_proof=wait_session_ipv4(labels,120,out)
+                api.health("session_established")
                 core_health(out,"session_established")
                 # Open5GS installs the dedicated flow after initial session setup.
                 # Require actual CU assignment and the later RRC completion, not just a DB rule.
@@ -343,6 +347,7 @@ exit 1
                     time.sleep(2)
                 else: raise RuntimeError("Timed out waiting for same-session distinct DRBs and RRC completion")
                 print("OAI_MULTIDRB_MAPPING="+json.dumps(mapping),flush=True)
+                api.health("multiflow_mapping")
                 # Source correction must execute for the actual modified session and slice.
                 preserved=rf"OAI_NSSAI_PRESERVED session={mapping['session']} sst=1 sd=010203\b"
                 wait_log("oran-oai-cu",re.compile(preserved),labels,60)
@@ -381,6 +386,7 @@ exit 1
                     except subprocess.TimeoutExpired: capture.kill();capture.wait(timeout=5)
         rp.check(ric_proof)
         k.demand(labels)
+        api.health("after_traffic")
         core_health(out,"after_kpm_traffic")
         require_core_session_signaling()
         ips={label:k.pod_for(label)["status"]["podIP"] for label in labels}
@@ -521,6 +527,7 @@ exit 1
         (out/"oran-k8s-oai-w25-multidrb-receipt.json").write_text(json.dumps(receipt,indent=2)+"\n")
         print(json.dumps(receipt),flush=True)
     except Exception:
+        api.health("failure")
         # Keep structured termination state; do not export pod specs or credentials.
         try:
             failure_pods=json.loads(k.kub("get","pods","-o","json"))

@@ -1,0 +1,5 @@
+# Multi-flow runtime API continuity correction
+
+Original 49458406046 failed client-side kubectl apply of the binary ConfigMap (annotation size). Existing 56843ac uses create, and 49458490219 passed that point; all six pods Running without restarts, 8 NF registrations/PFCP healthy. CU log observed QFI2→DRB2 5QI1, QFI3→DRB2 5QI2, QFI4→DRB3 5QI3 and two RRCReconfigurationComplete messages. The qualification harness itself failed on kubectl TLS handshake timeout during UE startup wait, before complete packet/NAS/RC gates. Actual root cause of the TLS timeout is not established.
+
+Scope API batching and bounded read-only transient retries to this workflow; no retry of exec or mutations, stricter status/restart/readiness checks, preserve all existing protocol/traffic gates. Add API readiness, node docker stats and host PSI evidence at checkpoints. Serialize same workflow runs, reuse previously saved exact-key CU executable cache from 49458406046. E1 actual structure ABI 49459832173 passed all 24 ASan/UBSan cases. No canonical chart/main/host changes; live transaction adapter integration and live rollback remain pending.

@@ -5,6 +5,7 @@ on:
     paths:
       - .github/workflows/oran-oai-rc-multiflow-baseline.yml
       - scripts/experiments/oran_k8s_oai_rc_multiflow.py
+      - scripts/experiments/oran_multiflow_ci_api.py
       - scripts/experiments/oran_oai_rc_multiflow_job.py
       - scripts/experiments/oran_oai_rc_multiflow_xapp.c
       - scripts/experiments/oran_oai_rc_multiflow_evidence.py
@@ -21,6 +22,9 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: oran-multiflow-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
   lifecycle:
     if: github.ref == 'refs/heads/experiment/oran-conformance-20261210'
@@ -55,6 +59,7 @@ jobs:
           python3 -m py_compile scripts/experiments/oran_k8s_ric_service.py scripts/experiments/oran_k8s_ric_pod.py scripts/experiments/oran_k8s_oai_w25_multidrb.py scripts/experiments/oran_k8s_ric_kpm_resource.py
           python3 -m py_compile scripts/experiments/oran_k8s_oai_rc_multiflow.py scripts/experiments/oran_oai_rc_multiflow_job.py scripts/experiments/oran_oai_rc_multiflow_evidence.py
           python3 scripts/experiments/oran_oai_rc_multiflow_evidence.py
+          python3 scripts/experiments/oran_multiflow_ci_api.py
           gcc -Os -static -s -Wall -Wextra -Werror scripts/experiments/oran_oai_udp_echo.c -o "$RUNNER_TEMP/oran-udp-echo"
       - name: Start disposable Kubernetes
         run: |
@@ -195,6 +200,7 @@ jobs:
             ${{ runner.temp }}/oran-rc-preview-runtime.json
             ${{ runner.temp }}/rc-preview-source.json
             ${{ runner.temp }}/rc-preview.patch
+            ${{ runner.temp }}/oran-multiflow-api-health.jsonl
             ${{ runner.temp }}/guami-decoder-fixture.c
             ${{ runner.temp }}/oran-k8s-oai-w25-multidrb-qfi-diagnostics.json
             ${{ runner.temp }}/oran-k8s-oai-w25-multidrb-failure-status.json
