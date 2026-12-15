@@ -53,6 +53,9 @@ jobs:
           python3 scripts/experiments/oran_oai_multidrb_evidence.py
           python3 scripts/experiments/oran_rc_wire_identity.py self-test
           python3 -m py_compile scripts/experiments/oran_k8s_ric_service.py scripts/experiments/oran_k8s_ric_pod.py scripts/experiments/oran_k8s_oai_w25_multidrb.py scripts/experiments/oran_k8s_ric_kpm_resource.py
+          python3 -m py_compile scripts/experiments/oran_k8s_oai_rc_multiflow.py scripts/experiments/oran_oai_rc_multiflow_job.py scripts/experiments/oran_oai_rc_multiflow_evidence.py
+          python3 scripts/experiments/oran_oai_rc_multiflow_evidence.py
+          gcc -Os -static -s -Wall -Wextra -Werror scripts/experiments/oran_oai_udp_echo.c -o "$RUNNER_TEMP/oran-udp-echo"
       - name: Start disposable Kubernetes
         run: |
           set -euo pipefail
@@ -177,9 +180,6 @@ jobs:
         run: bash scripts/experiments/oran_rc_ric_image.sh
       - name: Qualify same-session multi-DRB QoS signaling, dedicated flow and KPM
         run: |
-          python3 -m py_compile scripts/experiments/oran_k8s_oai_rc_multiflow.py scripts/experiments/oran_oai_rc_multiflow_job.py scripts/experiments/oran_oai_rc_multiflow_evidence.py
-          python3 scripts/experiments/oran_oai_rc_multiflow_evidence.py
-          gcc -Os -static -s -Wall -Wextra -Werror scripts/experiments/oran_oai_udp_echo.c -o "$RUNNER_TEMP/oran-udp-echo"
           chmod +x scripts/experiments/oran_oai_rc_preview_renderer.py
           python3 -u scripts/experiments/oran_k8s_oai_rc_multiflow.py
       - name: Destroy disposable cluster

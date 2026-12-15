@@ -203,8 +203,12 @@ def main():
     try:
         echo_binary=(out/"oran-udp-echo").read_bytes()
         if len(echo_binary)>900000: raise RuntimeError("Echo binary exceeds conservative ConfigMap limit")
-        k.apply({"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"qualification-echo"},
-                 "binaryData":{"echo":base64.b64encode(echo_binary).decode()}})
+        # Create directly: client-side apply would duplicate the large binary
+        # in the last-applied annotation and exceed its 256 KiB limit.
+        subprocess.run(["kubectl","--context",k.CTX,"-n",ns,"create","-f","-"],
+                       input=json.dumps({"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"qualification-echo"},
+                           "binaryData":{"echo":base64.b64encode(echo_binary).decode()}}),
+                       text=True,check=True,timeout=60)
         echovol={"name":"echo","configMap":{"name":"qualification-echo","defaultMode":365}}
         echomount={"name":"echo","mountPath":"/opt/qualification-echo","readOnly":True}
         mongo_ip=k.service("qualification-mongo","qualification-mongo",27017,"TCP")
@@ -433,12 +437,17 @@ exit 1
                 f1("UEContextModificationResponse",f1_rsp+f" && f1ap.DRBs_SetupMod_Item_element && f1ap.dRBID=={d}")))
             f1proof[name]=ordered(req,resp,"F1AP "+name)
         if f1("UEContextModificationFailure",f1_rsp): raise RuntimeError("F1 modification failed")
-        if not min(n2["dedicated"]["request"])<min(f1proof["dedicated"]["request"])<max(f1proof["dedicated"]["response"])<max(n2["dedicated"]["response"]):
-            raise RuntimeError("Dedicated QoS setup not causally ordered")
-        # All three additional flows need NAS and per-DRB signaling evidence.
-        for name in ("dedicated","gbr2","gbr3"):
-            if not min(n2[name]["request"])<min(f1proof[name]["request"])<max(f1proof[name]["response"])<max(n2[name]["response"]):
-                raise RuntimeError("QoS setup not causally ordered "+name)
+        # A reused DRB need not have a second F1 setup for its next QFI.
+        # Demand an actual creation window per distinct non-default DRB,
+        # and individually ordered NGAP request/response for every QFI.
+        classes={"dedicated":"1","gbr2":"2","gbr3":"3"}
+        drb_groups={}
+        for name,cls in classes.items():
+            drb_groups.setdefault(mapping["flows"][cls]["drb"],[]).append(name)
+        for d,names in drb_groups.items():
+            first=min(names,key=lambda n:min(n2[n]["request"]))
+            if not min(n2[first]["request"])<min(f1proof[first]["request"])<max(f1proof[first]["response"])<max(n2[first]["response"]):
+                raise RuntimeError("DRB creation not causally ordered "+str(d))
         udp_proof=udp_wire(frames,cu,core,mapping,echo_proof)
         # Independent N3 QFI evidence for actual dedicated-flow ICMP traffic.
         q=dedicated["qfi"]
