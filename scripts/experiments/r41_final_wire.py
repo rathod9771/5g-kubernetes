@@ -6,7 +6,7 @@ import ipaddress,math
 from collections import defaultdict
 
 FIELDS=('frame.number','frame.time_epoch','ip.src','ip.dst','sctp.srcport','sctp.dstport',
-        'sctp.verification_tag','sctp.chunk_type','sctp.init_initiate_tag','sctp.data_payload_proto_id','sctp.data_tsn',
+        'sctp.verification_tag','sctp.chunk_type','sctp.init_initiate_tag','sctp.initack_initiate_tag','sctp.data_payload_proto_id','sctp.data_tsn_raw',
         'f1ap.F1SetupRequest_element','f1ap.F1SetupResponse_element','f1ap.F1SetupFailure_element',
         'ngap.NGSetupRequest_element','ngap.NGSetupResponse_element','ngap.NGSetupFailure_element',
         'f1ap.TransactionID','f1ap.Cause','f1ap.radioNetwork','f1ap.transport','f1ap.protocol','f1ap.misc','f1ap.TimeToWait',
@@ -56,7 +56,11 @@ def decode(lines,protocol,client,server,*,start,end):
             cp=sp if direction=='client' else dp;chunks=[num(x,255) for x in d['sctp.chunk_type'].split(',')]
             if 1 in chunks or 2 in chunks:
                 if len(chunks)!=1:raise ValueError('WIRE_INIT_BUNDLED')
-                kind='init' if chunks==[1] else 'ack';init=num(d['sctp.init_initiate_tag'])
+                kind='init' if chunks==[1] else 'ack'
+                field='sctp.init_initiate_tag' if kind=='init' else 'sctp.initack_initiate_tag'
+                other='sctp.initack_initiate_tag' if kind=='init' else 'sctp.init_initiate_tag'
+                if d[other]:raise ValueError('WIRE_INIT_TAG_FIELD_AMBIGUOUS')
+                init=num(d[field])
                 if init==0 or (kind=='init' and (direction!='client' or tag!=0)) or (kind=='ack' and (direction!='server' or tag==0)):raise ValueError('WIRE_INIT_DIRECTION')
                 key=(kind,cp,tag,init)
                 row=(kind,cp,tag,init,t,frame,None,None,None,None)
@@ -66,13 +70,16 @@ def decode(lines,protocol,client,server,*,start,end):
                 if len(labels)!=1 or 0 not in chunks or num(d['sctp.data_payload_proto_id'])!=ppid or tag==0:raise ValueError('WIRE_PDU_AMBIGUOUS')
                 kind=('request','success','failure')[labels[0]]
                 if direction!=('client' if kind=='request' else 'server'):raise ValueError('WIRE_PDU_DIRECTION')
-                tsn=num(d['sctp.data_tsn']);tid=num(d['f1ap.TransactionID'],255) if protocol=='f1ap' else None
+                tsn=num(d['sctp.data_tsn_raw']);tid=num(d['f1ap.TransactionID'],255) if protocol=='f1ap' else None
                 cause=None;wait=None
                 if kind=='failure':
                     groups=GROUPS+(('nas',) if protocol=='ngap' else ())
                     present=[(g,num(d[protocol+'.'+g],255)) for g in groups if d[protocol+'.'+g]]
                     if len(present)!=1:raise ValueError('WIRE_CAUSE_AMBIGUOUS')
-                    cause=present[0];w=d[protocol+'.TimeToWait'];wait=WAIT[num(w,5)] if w else None
+                    cause=present[0]
+                    choice=('radioNetwork','transport','protocol','misc') if protocol=='f1ap' else ('radioNetwork','transport','nas','protocol','misc')
+                    if num(d[protocol+'.Cause'],len(choice)-1)!=choice.index(cause[0]):raise ValueError('WIRE_CAUSE_CHOICE_MISMATCH')
+                    w=d[protocol+'.TimeToWait'];wait=WAIT[num(w,5)] if w else None
                 key=(kind,cp,tag,tsn,tid,cause,wait)
                 row=(kind,cp,tag,tsn,t,frame,tid,cause,wait,direction)
             if key not in seen:seen.add(key);rows.append(row)

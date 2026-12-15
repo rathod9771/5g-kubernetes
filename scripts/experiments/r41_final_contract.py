@@ -9,7 +9,7 @@ def wire_rows(proto):
     def row(n,src,dst,sp,dp,tag,chunk,**extras):
         d={k:'' for k in w.FIELDS};d.update({'frame.number':n,'frame.time_epoch':T+n,'ip.src':src,'ip.dst':dst,'sctp.srcport':sp,'sctp.dstport':dp,'sctp.verification_tag':tag,'sctp.chunk_type':chunk});d.update(extras);return '\t'.join(str(d[k]) for k in w.FIELDS)
     common={'sctp.data_payload_proto_id':ppid};tid={'f1ap.TransactionID':2} if proto=='f1ap' else {}
-    return [row(1,C,S,49152,port,0,1,**{'sctp.init_initiate_tag':111}),row(2,S,C,port,49152,111,2,**{'sctp.init_initiate_tag':222}),row(3,C,S,49152,port,222,0,**common,**tid,**{'sctp.data_tsn':9,proto+'.'+prefix+'SetupRequest_element':1}),row(4,S,C,port,49152,111,0,**common,**tid,**{'sctp.data_tsn':19,proto+'.'+prefix+'SetupFailure_element':1,proto+'.'+('radioNetwork' if proto=='f1ap' else 'misc'):17 if proto=='f1ap' else 4,proto+'.TimeToWait':2})]
+    return [row(1,C,S,49152,port,0,1,**{'sctp.init_initiate_tag':111}),row(2,S,C,port,49152,111,2,**{'sctp.initack_initiate_tag':222}),row(3,C,S,49152,port,222,0,**common,**tid,**{'sctp.data_tsn_raw':9,proto+'.'+prefix+'SetupRequest_element':1}),row(4,S,C,port,49152,111,0,**common,**tid,**{'sctp.data_tsn_raw':19,proto+'.'+prefix+'SetupFailure_element':1,proto+'.'+('radioNetwork' if proto=='f1ap' else 'misc'):17 if proto=='f1ap' else 4,proto+'.Cause':0 if proto=='f1ap' else 4,proto+'.TimeToWait':2})]
 def change(rows,i,key,val):
     r=list(rows);a=r[i].split('\t');a[w.FIELDS.index(key)]=str(val);r[i]='\t'.join(a);return r
 class Wire(unittest.TestCase):
@@ -19,6 +19,7 @@ class Wire(unittest.TestCase):
     def test_native_receiver_state_rejection(self):
         rows=change(wire_rows('f1ap'),3,'f1ap.radioNetwork','')
         rows=change(rows,3,'f1ap.protocol',3)
+        rows=change(rows,3,'f1ap.Cause',2)
         r=self.decode(rows);self.assertTrue(w.expected_rejection('f1ap',r))
         self.assertEqual(r['qualified_rejections'][0]['cause_label'],'message-not-compatible-with-receiver-state')
         self.assertFalse(w.expected_rejection('ngap',r))
@@ -28,6 +29,15 @@ class Wire(unittest.TestCase):
     def test_wrong_tag_tid_ppid_or_cause(self):
         for k,v in [('sctp.verification_tag',333),('f1ap.TransactionID',3),('sctp.data_payload_proto_id',60),('f1ap.radioNetwork',255),('f1ap.misc',4)]:
             with self.subTest(k=k):self.assertFalse(self.decode(change(wire_rows('f1ap'),3,k,v))['qualified_rejections'])
+    def test_distinct_initack_field_required(self):
+        rows=wire_rows('f1ap')
+        wrong=change(change(rows,1,'sctp.initack_initiate_tag',''),1,'sctp.init_initiate_tag',222)
+        self.assertFalse(self.decode(wrong)['qualified_rejections'])
+        self.assertFalse(self.decode(change(rows,1,'sctp.init_initiate_tag',222))['qualified_rejections'])
+    def test_cause_choice_mismatch(self):
+        self.assertFalse(self.decode(change(wire_rows('f1ap'),3,'f1ap.Cause',2))['qualified_rejections'])
+    def test_missing_decoded_request(self):
+        self.assertFalse(self.decode(change(wire_rows('f1ap'),2,'f1ap.F1SetupRequest_element',''))['qualified_rejections'])
     def test_missing_handshake(self):self.assertFalse(self.decode(wire_rows('f1ap')[2:])['qualified_rejections'])
     def test_success_conflict(self):
         a=wire_rows('f1ap');b=change(a,3,'f1ap.F1SetupFailure_element','');b=change(b,3,'f1ap.F1SetupResponse_element',1);self.assertFalse(self.decode(a+[b[-1]])['qualified_rejections'])

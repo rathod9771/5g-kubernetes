@@ -129,6 +129,7 @@ jobs:
             ${{ runner.temp }}/r41-final-image-proof.txt
             ${{ runner.temp }}/r41-final-*-setup-metadata.tsv
             ${{ runner.temp }}/r41-final-*-setup-context.json
+            ${{ runner.temp }}/r41-final-*-setup-control.pcap
             ${{ runner.temp }}/hcransrs-build/source-pin.txt
             ${{ runner.temp }}/hcransrs-build/binary-proof.txt
             ${{ runner.temp }}/hcransrs-build/base-digest.txt

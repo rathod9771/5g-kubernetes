@@ -45,9 +45,11 @@ def amf_exit_marker(p):
     return code
 
 @contextlib.contextmanager
-def capture(path,pid,expression):
+def capture(path,pid,expression,*,netns=None):
     with path.open('wb') as f,path.with_suffix('.log').open('w') as log:
-        p=subprocess.Popen(['sudo','-n','nsenter','-t',pid,'-n','tcpdump','-i','any','-s','0','-U','-w','-',expression],stdout=f,stderr=log)
+        entry=['--net='+netns] if netns is not None else ['-t',pid,'-n']
+        interface='eth0' if netns is not None else 'any'
+        p=subprocess.Popen(['sudo','-n','nsenter',*entry,'tcpdump','-i',interface,'-p','-s','0','-U','-w','-',expression],stdout=f,stderr=log)
         try:
             time.sleep(2);require(p.poll() is None,'CAPTURE_START');yield;require(p.poll() is None,'CAPTURE_STOPPED')
         finally:
@@ -132,8 +134,39 @@ def qualify(k,frozen,labels,pid,out):
     def frames(path,expr):
         raw=k.sh('tshark','-n','-r',str(path),'-d','udp.port==38472,gtp','-Y',expr,'-T','fields','-e','frame.number',timeout=45)
         return sorted(set(map(int,raw.splitlines())))
+    def server_capture_scope(name):
+        """Bind capture to the exact server Pod sandbox and its single eth0."""
+        guard()
+        require(name in ('srsran-cu','qualification-core'),'SERVER_CAPTURE_ROLE')
+        p=pod(name);m=p['metadata']
+        require(not m.get('deletionTimestamp') and du_helper.ready(p),'SERVER_CAPTURE_NOT_READY')
+        def cri(*args):return k.sh('docker','exec','oran-ci-control-plane','crictl',*args,timeout=12)
+        matches=[x for x in json.loads(cri('pods','--namespace',k.NS,'--name',m['name'],'-o','json'))['items']
+                 if x.get('state')=='SANDBOX_READY' and all(x.get('metadata',{}).get(key)==m.get(key) for key in ('uid','name','namespace'))]
+        require(len(matches)==1,'SERVER_SANDBOX_AMBIGUOUS')
+        sid=matches[0]['id'];require(re.fullmatch(r'[0-9a-f]{64}',sid) is not None,'SERVER_SANDBOX_ID')
+        identity=cu_helper.sandbox_identity(json.loads(cri('inspectp',sid)),p)
+        require(identity[0]==sid,'SERVER_SANDBOX_DRIFT')
+        require(k.sh('docker','inspect','--format','{{.State.Pid}}','oran-ci-control-plane').strip()==pid,'NODE_PID_DRIFT')
+        inside='/proc/'+str(identity[1])+'/ns/net'
+        path='/proc/'+pid+'/root'+inside
+        inode=k.sh('sudo','-n','stat','-Lc','%i',path).strip()
+        expected=k.sh('docker','exec','oran-ci-control-plane','stat','-Lc','%i',inside).strip()
+        node=k.sh('sudo','-n','stat','-Lc','%i','/proc/'+pid+'/ns/net').strip()
+        host=k.sh('sudo','-n','stat','-Lc','%i','/proc/1/ns/net').strip()
+        require(inode.isdecimal() and inode==expected and inode not in (node,host),'SERVER_NETNS_IDENTITY')
+        links=json.loads(k.sh('sudo','-n','nsenter','--net='+path,'ip','-j','addr','show','dev','eth0'))
+        require(len(links)==1 and links[0].get('ifname')=='eth0' and
+                [a.get('local') for a in links[0].get('addr_info',[]) if a.get('family')=='inet']==[identity[2]],'SERVER_ETH0_IP')
+        return (m['uid'],identity,path,inode)
     def native_rejection(path,proto,c,s,start,end):
-        raw=k.sh('tshark','-n','-r',str(path),'-Y',f'sctp && ((ip.src=={c} && ip.dst=={s}) || (ip.src=={s} && ip.dst=={c}))',*wire.field_args(),timeout=45)
+        # A single receiving interface removes Service DNAT duplicates.
+        # Retain bounded synthetic CI control-plane capture for independent
+        # offline decoding even when the decoder cannot qualify the exchange.
+        require(24<path.stat().st_size<=2*1024*1024,'SETUP_CAPTURE_ARTIFACT_BOUND')
+        import shutil
+        shutil.copyfile(path,out/('r41-final-'+proto+'-setup-control.pcap'))
+        raw=k.sh('tshark','-2','-n','-r',str(path),'-Y',f'sctp && ((ip.src=={c} && ip.dst=={s}) || (ip.src=={s} && ip.dst=={c}))',*wire.field_args(),timeout=45)
         require(len(raw.encode())<=8*1024*1024,'WIRE_METADATA_BOUND')
         # Export only selected protocol metadata, never full packet payloads.
         metadata=out/('r41-final-'+proto+'-setup-metadata.tsv')
@@ -313,10 +346,11 @@ def qualify(k,frozen,labels,pid,out):
                     entries=[x for a in cfg['cu_cp']['amf']['supported_tracking_areas'] for x in a['plmn_list']];require(entries and all(str(x['plmn'])=='20893' for x in entries),'CU_PLMN_DRIFT')
                     for x in entries:x['plmn']='00101'
                 bad=yaml.safe_dump(cfg,sort_keys=False);path='/data/'+key;patch_value('configmap',cm,path,original,bad,sid)
+                server_scope=server_capture_scope(server)
                 start=time.time()
-                with capture(fault,pid,'sctp port 38472' if f1 else 'sctp port 38412'):
+                with capture(fault,pid,'sctp port 38472' if f1 else 'sctp port 38412',netns=server_scope[2]):
                     scale(client,0,1);p=wait_ip(client);time.sleep(30);require(uid(client)==p['metadata']['uid'],'REJECTION_CLIENT_UID_DRIFT')
-                end=time.time()
+                end=time.time();require(server_capture_scope(server)==server_scope,'SERVER_CAPTURE_SCOPE_DRIFT')
                 try:proof=native_rejection(fault,'f1ap' if f1 else 'ngap',p['status']['podIP'],ip(server),start,end)
                 except (RuntimeError,ValueError,subprocess.TimeoutExpired) as exc:
                     proof={'status':'WIRE_INCONCLUSIVE','expected_cause_qualified':False,'error_class':type(exc).__name__}
