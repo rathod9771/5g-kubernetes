@@ -41,6 +41,7 @@ jobs:
           version: v3.21.0
       - name: Preflight RIC packaging and harness syntax
         run: |
+          python3 scripts/experiments/oran_wire_ie_audit.py self-test
           bash -n scripts/experiments/oran_k8s_ric_image.sh
           bash -n scripts/experiments/oran_srsran_cuup_kpm_build.sh
           python3 -m py_compile scripts/experiments/oran_srsran_cuup_kpm_source.py scripts/experiments/oran_k8s_srsran_cuup_kpm_renderer.py
@@ -136,6 +137,7 @@ jobs:
           name: oran-srsran-wire-ie-audit-${{ github.run_id }}
           path: |
             ${{ runner.temp }}/oran-wire-ie-audit.json
+            ${{ runner.temp }}/oran-wire-ie-projection.json
             ${{ runner.temp }}/oran-k8s-srsran-cuup-du-kpm-receipt.json
             ${{ runner.temp }}/oran-k8s-image-proof.txt
             ${{ runner.temp }}/oran-ue-evidence/source-pins.txt

@@ -37,6 +37,7 @@ jobs:
           version: v3.21.0
       - name: Preflight RIC packaging and harness syntax
         run: |
+          python3 scripts/experiments/oran_wire_ie_audit.py self-test
           bash -n scripts/experiments/oran_rc_ric_image.sh scripts/experiments/oran_oai_w25_build_owner_cu.sh
           python3 scripts/experiments/oran_oai_w25_preserve_nssai.py --self-test
           python3 scripts/experiments/oran_oai_direct_nrf.py --self-test
@@ -183,6 +184,7 @@ jobs:
           name: oran-oai-wire-ie-audit-${{ github.run_id }}
           path: |
             ${{ runner.temp }}/oran-wire-ie-audit.json
+            ${{ runner.temp }}/oran-wire-ie-projection.json
             ${{ runner.temp }}/oran-k8s-oai-w25-multidrb-receipt.json
             ${{ runner.temp }}/oran-rc-preview-runtime.json
             ${{ runner.temp }}/rc-preview-source.json

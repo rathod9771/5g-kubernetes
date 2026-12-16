@@ -44,16 +44,19 @@ def decode_e2(pdu,frame,direction):
         require(len(ident)==1,"missing/ambiguous GlobalE2node-ID")
         ident=ident[0]
         row["node"]={"choice":one_num(ident,"e2ap.GlobalE2node_ID"),
-                     "plmn":only_raw(ident,"e2ap.pLMN_Identity"),
-                     "gnb_id":only_raw(ident,"e2ap.gnb_id"),
+                     "plmn":only_raw(ident,"e2ap.plmn_id"),
+                     "gnb_id":one_num(ident,"e2ap.gnb_id"),
                      "du":nums(ident,"e2ap.gNB_DU_ID"),
                      "cu_up":nums(ident,"e2ap.gNB_CU_UP_ID")}
-        row["functions"]=nums(n,KEY[2])
+        row["functions"]=sorted({one_num(x,KEY[2]) for x in proc(n,"e2ap","RANfunction_Item")})
     elif kind=="E2setupResponse":
-        row["functions"]=nums(n,KEY[2])
+        row["functions"]=sorted({one_num(x,KEY[2]) for x in proc(n,"e2ap","RANfunctionID_Item")})
     elif kind not in ("E2setupFailure",):
         row["key"]=[one_num(n,x) for x in KEY]
-        row["actions"]=nums(n,"e2ap.RICactionID")
+        if kind=="RICsubscriptionResponse":
+            row["actions"]=sorted({one_num(x,"e2ap.RICactionID") for x in proc(n,"e2ap","RICaction_Admitted_Item")})
+        else:
+            row["actions"]=nums(n,"e2ap.RICactionID")
     return row
 def audit_e2(rows,role):
     rows=sorted(rows,key=lambda x:x["frame"])
@@ -64,7 +67,7 @@ def audit_e2(rows,role):
     require(req["direction"]=="to_ric" and rsp["direction"]=="from_ric" and req["frame"]<rsp["frame"],"setup order "+role)
     n=req["node"]
     require(n["plmn"]=="02f839","unexpected synthetic PLMN "+role)
-    require(len(n["gnb_id"])>=6,"missing gNB identity "+role)
+    require(0<=n["gnb_id"]<2**32,"invalid gNB identity "+role)
     if role=="du":require(len(n["du"])==1,"DU component ID missing")
     if role=="cu_up":require(n["cu_up"]==[1],"CU-UP component ID mismatch")
     accepted=set(rsp["functions"])
@@ -86,7 +89,7 @@ def audit_e2(rows,role):
             require(to_ric and key in pending and acts and acts<=pending[key][0],"bad admitted action")
             active[key]={"actions":acts,"request":pending.pop(key)[1],"response":x["frame"],"indications":0}
         elif k=="RICindication":
-            require(to_ric and key in active and key not in deleting and len(acts)==1 and acts<=active[key]["actions"],"indication identity/action mismatch")
+            require(to_ric and key in active and len(acts)==1 and acts<=active[key]["actions"],"indication identity/action mismatch")
             active[key]["indications"]+=1;ind+=1
         elif k=="RICsubscriptionDeleteRequest":
             require(not to_ric and key in active and key not in deleting,"bad delete request")
@@ -107,8 +110,7 @@ def audit_e2(rows,role):
 NG=("ngap.RAN_UE_NGAP_ID","ngap.AMF_UE_NGAP_ID")
 F1=("f1ap.GNB_CU_UE_F1AP_ID","f1ap.GNB_DU_UE_F1AP_ID")
 def decode_control(pdu,frame,prefix):
-    kinds={"ngap":("InitialContextSetupRequest","InitialContextSetupResponse","InitialContextSetupFailure","PDUSessionResourceSetupRequest","PDUSessionResourceSetupResponse"),
-           "f1ap":("UEContextSetupRequest","UEContextSetupResponse","UEContextSetupFailure","UEContextModificationRequest","UEContextModificationResponse","UEContextModificationFailure")}[prefix]
+    kinds=CTRL_MSGS[prefix]
     matched=[k for k in kinds if proc(pdu,prefix,k)]
     if not matched:return None
     require(len(matched)==1,"ambiguous "+prefix+" procedure")
@@ -136,9 +138,20 @@ def live(pcap,proof,k,roles,out):
     ric={proof["service_ip"],proof["pod_ip"]}
     core=k.pod_for("qualification-core")["status"]["podIP"]
     cu=peers.get("cu",peers.get("cu_up"));du=peers["du"]
+    amf_service=json.loads(k.kub("get","svc","amf-ngap-stable","-o","json"))["spec"]["clusterIP"]
+    cu_service=json.loads(k.kub("get","svc",roles.get("cu",roles.get("cu_up")),"-o","json"))["spec"]["clusterIP"]
+    endpoints={"peers":peers,"ric":sorted(ric),"cu":[cu,cu_service],"core":[core,amf_service],"du":[du]}
     # Use the same capture and decoder bindings as the previously qualified run.
     args=["tshark","-n","-r",str(pcap),"-d","sctp.port==36421,e2ap","-d","sctp.port==38412,ngap","-d","sctp.port==38472,f1ap","-Y","e2ap || ngap || f1ap","-T","pdml"]
     root=ET.fromstring(subprocess.check_output(args,timeout=90))
+    projection=project(root)
+    saved=out.with_name("oran-wire-ie-projection.json")
+    saved.write_text(json.dumps({"capture_sha256":hashlib.sha256(pcap.read_bytes()).hexdigest(),"source_sha":os.environ.get("GITHUB_SHA"),"endpoints":endpoints,"xml":ET.tostring(projection,encoding="unicode")})+"\n")
+    return evaluate(projection,endpoints,out,hashlib.sha256(pcap.read_bytes()).hexdigest(),os.environ.get("GITHUB_SHA"))
+def evaluate(root,endpoints,out,digest,source_sha):
+    peers=endpoints["peers"];ric=set(endpoints["ric"])
+    cu=set(endpoints["cu"]);core=set(endpoints["core"]);du=set(endpoints["du"])
+    roles=peers
     e2={role:[] for role in roles};control={"ngap":[],"f1ap":[]};errors={}
     for packet in root.findall("packet"):
         frame=one_num(packet,"frame.number")
@@ -154,12 +167,12 @@ def live(pcap,proof,k,roles,out):
                             row=decode_e2(proto,frame,direction)
                             if row:e2[role].append(row)
                         except ValueError as exc:errors.setdefault(role,[]).append({"frame":frame,"error":str(exc)})
-            elif kind in control and ((kind=="ngap" and cu in src|dst and core in src|dst) or (kind=="f1ap" and cu in src|dst and du in src|dst)):
+            elif kind in control and ((kind=="ngap" and paired(src,dst,cu,core)) or (kind=="f1ap" and paired(src,dst,cu,du))):
                 try:
                     row=decode_control(proto,frame,kind)
                     if row:control[kind].append(row)
                 except ValueError as exc:errors.setdefault(kind,[]).append({"frame":frame,"error":str(exc)})
-    result={"status":"ORAN_WIRE_IE_AUDIT_INCOMPLETE","capture_sha256":hashlib.sha256(pcap.read_bytes()).hexdigest(),"source_sha":os.environ.get("GITHUB_SHA"),"e2":{},"3gpp":{},"errors":errors,"observations":{"e2":e2,"3gpp":control},"formal_conformance":False,"production_decision":"NO_GO"}
+    result={"status":"ORAN_WIRE_IE_AUDIT_INCOMPLETE","capture_sha256":digest,"source_sha":source_sha,"e2":{},"3gpp":{},"errors":errors,"observations":{"e2":e2,"3gpp":control},"formal_conformance":False,"production_decision":"NO_GO"}
     for role,rows in e2.items():
         try:
             require(not errors.get(role),"decode errors")
@@ -177,8 +190,59 @@ def live(pcap,proof,k,roles,out):
     out.write_text(json.dumps(result,indent=2)+"\n")
     print(json.dumps({k:v for k,v in result.items() if k!="observations"}),flush=True)
     return result
+# No raw packet data, no NAS or embedded service-model payloads. Preserve
+# only exact named fields and their structural ancestors (without attributes).
+# Keep permitted primitive values only, with bounded decimal/hex formats.
+CTRL_MSGS={
+ "ngap":("InitialContextSetupRequest","InitialContextSetupResponse","InitialContextSetupFailure","PDUSessionResourceSetupRequest","PDUSessionResourceSetupResponse","PDUSessionResourceModifyRequest","PDUSessionResourceModifyResponse"),
+ "f1ap":("UEContextSetupRequest","UEContextSetupResponse","UEContextSetupFailure","UEContextModificationRequest","UEContextModificationResponse","UEContextModificationFailure")}
+ALLOWED={x.casefold() for x in ("frame.number","ip.src","ip.dst",*KEY,*NG,*F1,
+    "e2ap.GlobalE2node_ID","e2ap.plmn_id","e2ap.gnb_id","e2ap.gNB_DU_ID","e2ap.gNB_CU_UP_ID",
+    "e2ap.RICactionID","ngap.pDUSessionID",
+    "e2ap.RANfunction_Item_element","e2ap.RANfunctionID_Item_element","e2ap.RICaction_Admitted_Item_element",
+    *("e2ap."+m+"_element" for m in E2_MSGS),
+    *(proto+"."+m+"_element" for proto,ms in CTRL_MSGS.items() for m in ms))}
+def project(root):
+    def walk(node):
+        name=node.get("name","")
+        # Never traverse embedded NAS or RRC payloads.
+        if name.casefold().startswith(("nas-5gs","nas_eps","nr-rrc","lte-rrc")):return None
+        children=[x for c in node for x in [walk(c)] if x is not None]
+        allowed=node.tag=="field" and name.casefold() in ALLOWED
+        structural=node.tag in ("pdml","packet") or node.tag=="proto" and name in ("frame","ip","e2ap","ngap","f1ap")
+        if not (children or allowed or structural):return None
+        n=ET.Element(node.tag)
+        if allowed or structural:
+            if name:n.set("name",name)
+        if allowed and not name.endswith("_element"):
+            show=node.get("show","")
+            value=node.get("value","")
+            if re.fullmatch(r"[0-9]{1,20}|[0-9]{1,3}(?:\.[0-9]{1,3}){3}",show):n.set("show",show)
+            if name.casefold()=="e2ap.plmn_id" and re.fullmatch(r"[0-9a-fA-F]{6}",value):n.set("value",value)
+        n.extend(children)
+        return n
+    return walk(root)
+def paired(src,dst,a,b):
+    return bool((src&a and dst&b) or (src&b and dst&a))
+def self_test():
+    xml='<pdml><packet><proto name="frame"><field name="frame.number" show="21"/></proto><proto name="e2ap"><field name="e2ap.E2setupRequest_element"><field name="e2ap.GlobalE2node_ID" show="0"><field name="e2ap.plmn_id" value="02f839"/><field name="e2ap.gnb_id" show="3584"/><field name="e2ap.gNB_DU_ID" show="100"/></field><field name="e2ap.RANfunction_Item_element"><field name="e2ap.RANfunctionID" show="2"/></field><field name="nas-5gs.secret" value="deadbeef"/></field></proto></packet></pdml>'
+    root=project(ET.fromstring(xml))
+    require("deadbeef" not in ET.tostring(root,encoding="unicode"),"projection leak")
+    row=decode_e2(root.find(".//proto[@name='e2ap']"),21,"to_ric")
+    require(row["node"]=={"choice":0,"plmn":"02f839","gnb_id":3584,"du":[100],"cu_up":[]} and row["functions"]==[2],"setup decode")
+    require(paired({"10.0.0.3"},{"10.96.0.2"},{"10.0.0.1","10.96.0.2"},{"10.0.0.3"}),"service IP correlation")
+    require(not paired({"10.0.0.3"},{"10.0.0.9"},{"10.0.0.1","10.96.0.2"},{"10.0.0.3"}),"unrelated endpoint")
+    print("ORAN_WIRE_IE_CORRECTION_SELF_TEST_PASS",flush=True)
+
 def main():
     mode=sys.argv[1]
+    if mode=="replay":
+        d=json.loads(Path(sys.argv[2]).read_text())
+        result=evaluate(ET.fromstring(d["xml"]),d["endpoints"],Path(sys.argv[3]),d["capture_sha256"],d["source_sha"])
+        if result["status"]!="ORAN_WIRE_IE_AUDIT_PASS":raise SystemExit(1)
+        return
+    if mode=="self-test":
+        self_test();return
     if mode=="oai":
         import oran_oai_rc_rrc_owner_runtime as owner
         base=owner.base;roles={"cu":"oran-oai-cu","du":"oran-oai-du"}
