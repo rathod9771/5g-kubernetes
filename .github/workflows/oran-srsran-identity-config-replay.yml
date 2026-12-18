@@ -1,0 +1,56 @@
+name: O-RAN srsRAN historical configuration to APER wire match
+on:
+  push:
+    branches: [experiment/oran-conformance-20261210]
+    paths:
+      - .github/workflows/oran-srsran-identity-config-replay.yml
+      - scripts/experiments/oran_srsran_identity_config_replay.py
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  config-replay:
+    if: github.ref == 'refs/heads/experiment/oran-conformance-20261210'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          path: historical
+          ref: 2cd8f807a5bd86bc0cc5cdcc30f3d4ee2ab8495f
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: herlesupreeth/srsRAN_Project
+          ref: 11c9bbabb69873752500d676f55e0034f6caa5c5
+          path: pinned-srsran
+          persist-credentials: false
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.21.0
+      - name: Retrieve the exact historical capture and independent APER receipt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/config-replay/original" "$RUNNER_TEMP/config-replay/aper"
+          gh run download 50242915707 --repo "$GITHUB_REPOSITORY" --name oran-srsran-wire-ie-audit-50242915707 --dir "$RUNNER_TEMP/config-replay/original"
+          gh run download 50258624797 --repo "$GITHUB_REPOSITORY" --name srsran-aper-node-replay --dir "$RUNNER_TEMP/config-replay/aper"
+      - name: Reconstruct original Helm configuration and source defaults
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/config-venv"
+          "$RUNNER_TEMP/config-venv/bin/pip" install PyYAML==6.0.2
+          export PATH="$RUNNER_TEMP/config-venv/bin:$PATH"
+          chmod +x historical/scripts/experiments/oran_k8s_srsran_cuup_kpm_renderer.py
+          python3 scripts/experiments/oran_srsran_identity_config_replay.py historical pinned-srsran "$RUNNER_TEMP/config-replay/original" "$RUNNER_TEMP/config-replay/aper" "$RUNNER_TEMP/config-replay/config-receipt.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: srsran-identity-config-replay
+          path: ${{ runner.temp }}/config-replay/config-receipt.json
+          if-no-files-found: warn
