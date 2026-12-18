@@ -1,0 +1,58 @@
+name: O-RAN retained wire evidence replay
+on:
+  push:
+    branches: [experiment/oran-conformance-20261210]
+    paths:
+      - .github/workflows/oran-wire-replay.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - ran: srsran
+            run: 49721054097
+            digest: 3a76f5a9c5e2819a1216a67163430a802230de10739ba0bcbd9ea27de8e8198d
+          - ran: oai
+            run: 49721054172
+            digest: 34c9cc6a4952685bea8c2ed87671ca9f8cfa521e55daef0523d4f2b1a6b98549
+    steps:
+      - uses: actions/checkout@v4
+      - name: Recover and verify historical evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ matrix.run }}
+          DIGEST: ${{ matrix.digest }}
+          RAN: ${{ matrix.ran }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/replay"
+          gh run download "$RUN" --repo "$GITHUB_REPOSITORY" --name "oran-$RAN-wire-ie-audit-$RUN" --dir "$RUNNER_TEMP/replay"
+          python3 scripts/experiments/oran_wire_ie_audit.py self-test
+          python3 - <<'PY'
+          import json,os,pathlib,sys,xml.etree.ElementTree as ET
+          sys.path.insert(0,"scripts/experiments")
+          import oran_wire_ie_audit as a
+          p=pathlib.Path(os.environ["RUNNER_TEMP"])/"replay"
+          d=json.loads((p/"oran-wire-ie-projection.json").read_text())
+          assert d["capture_sha256"]==os.environ["DIGEST"]
+          assert d["source_sha"]=="cfb06888e4995b3efc2f5707f36fb54c26522387"
+          root=ET.fromstring(d["xml"])
+          result=a.evaluate(root,d["endpoints"],p/"replay-result.json",d["capture_sha256"],d["source_sha"])
+          assert set(result["3gpp"])=={"ngap","f1ap"}
+          for role in d["endpoints"]["peers"]:
+              rows=result["observations"]["e2"][role]
+              print("RETAINED_E2",role,json.dumps(rows[:3]))
+          print("GNB_FIELDS", [f.attrib for f in a.fields(root,"e2ap.gnb_id")])
+          print("RETAINED_3GPP_IDENTITY_PASS")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: replay-${{ matrix.ran }}
+          path: ${{ runner.temp }}/replay/replay-result.json

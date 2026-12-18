@@ -1,10 +1,5 @@
 name: O-RAN srsran consolidated 3GPP and E2 wire IE audit
 on:
-  push:
-    branches: [experiment/oran-conformance-20261210]
-    paths:
-      - .github/workflows/oran-srsran-wire-ie-audit.yml
-      - scripts/experiments/oran_wire_ie_audit.py
   workflow_dispatch:
 permissions:
   contents: read

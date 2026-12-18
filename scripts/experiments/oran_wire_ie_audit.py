@@ -17,8 +17,8 @@ def nums(node,name):
     values=[]
     for f in fields(node,name):
         v=f.get("show","")
-        require(v.isdecimal(),"non-decimal "+name)
-        values.append(int(v))
+        require(v.isdecimal() or re.fullmatch(r"0[xX][0-9a-fA-F]{1,16}",v),"non-numeric "+name)
+        values.append(int(v,16) if v.lower().startswith("0x") else int(v))
     return sorted(set(values))
 def one_num(node,name):
     v=nums(node,name)
@@ -217,7 +217,8 @@ def project(root):
         if allowed and not name.endswith("_element"):
             show=node.get("show","")
             value=node.get("value","")
-            if re.fullmatch(r"[0-9]{1,20}|[0-9]{1,3}(?:\.[0-9]{1,3}){3}",show):n.set("show",show)
+            if re.fullmatch(r"[0-9]{1,20}|0[xX][0-9a-fA-F]{1,16}|[0-9]{1,3}(?:\.[0-9]{1,3}){3}",show):n.set("show",show)
+            if name.casefold()=="e2ap.gnb_id" and re.fullmatch(r"[0-9a-fA-F]{2,8}",value):n.set("value",value)
             if name.casefold()=="e2ap.plmn_id" and re.fullmatch(r"[0-9a-fA-F]{6}",value):n.set("value",value)
         n.extend(children)
         return n
@@ -225,7 +226,7 @@ def project(root):
 def paired(src,dst,a,b):
     return bool((src&a and dst&b) or (src&b and dst&a))
 def self_test():
-    xml='<pdml><packet><proto name="frame"><field name="frame.number" show="21"/></proto><proto name="e2ap"><field name="e2ap.E2setupRequest_element"><field name="e2ap.GlobalE2node_ID" show="0"><field name="e2ap.plmn_id" value="02f839"/><field name="e2ap.gnb_id" show="3584"/><field name="e2ap.gNB_DU_ID" show="100"/></field><field name="e2ap.RANfunction_Item_element"><field name="e2ap.RANfunctionID" show="2"/></field><field name="nas-5gs.secret" value="deadbeef"/></field></proto></packet></pdml>'
+    xml='<pdml><packet><proto name="frame"><field name="frame.number" show="21"/></proto><proto name="e2ap"><field name="e2ap.E2setupRequest_element"><field name="e2ap.GlobalE2node_ID" show="0"><field name="e2ap.plmn_id" value="02f839"/><field name="e2ap.gnb_id" show="0x00000e00" value="00000e00"/><field name="e2ap.gNB_DU_ID" show="100"/></field><field name="e2ap.RANfunction_Item_element"><field name="e2ap.RANfunctionID" show="2"/></field><field name="nas-5gs.secret" value="deadbeef"/></field></proto></packet></pdml>'
     root=project(ET.fromstring(xml))
     require("deadbeef" not in ET.tostring(root,encoding="unicode"),"projection leak")
     row=decode_e2(root.find(".//proto[@name='e2ap']"),21,"to_ric")
