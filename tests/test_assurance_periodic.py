@@ -84,9 +84,15 @@ class TrialTests(unittest.TestCase):
         trial=self.trial(stop=stop);trial.wait=wait
         result=trial.run();self.assertEqual(result['reason'],'shutdown');self.assertEqual(len(result['cycles']),1)
     def test_emergency_stop_prevents_collection(self):
+        # L3-R25: emergency stop must be rejected BEFORE any evidence/audit writes.
         store=Store(self.root/'assurance.sqlite')
         with store.transaction() as db:store.put(db,'control','governance',{'mode':'OBSERVE_ONLY','emergency_stop':True})
-        self.assertEqual(self.trial().run()['cycles'],[])
+        before=store.snapshot()
+        with self.assertRaisesRegex(RuntimeError, 'Assurance governance blocks periodic collection'):
+            self.trial().run()
+        self.assertFalse((self.root/'trial').exists())
+        self.assertEqual(store.snapshot(), before)
+        self.assertTrue(store.verify_audit())
     def test_stop_file_prevents_next_cycle(self):
         def one(_):self.starts.append(self.now);(self.root/'trial'/'STOP').touch();return healthy()
         self.assertEqual(len(self.trial(one).run()['cycles']),1)

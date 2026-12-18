@@ -26,8 +26,19 @@ SCENARIOS = (
  ('registration_failures','UERegistrationFailureRateHigh',{'registration_failures':20,'metric_present':True,'service_degraded':True}))
 
 
+# Additional synthetic coverage, not new live telemetry sources or policies.
+EXTRA_SCENARIOS = (
+ ('nas_auth_failure','RANProtocolErrorRateHigh',{'metric_present':True,'service_degraded':True}),
+ ('pdu_failure','PDUSessionFailureRateHigh',{'pdu_failures':2,'metric_present':True,'service_degraded':True}),
+ ('pfcp_failure','PFCPAssociationLost',{'metric_present':True,'service_degraded':True}),
+ ('gtpu_interruption','UPFUserPlaneDegraded',{'packet_loss':1.0,'metric_present':True,'service_degraded':True}),
+ ('sbi_timeout','SBIRequestFailureRateHigh',{'metric_present':True,'service_degraded':True}),
+ ('disk_pressure','KubernetesDiskPressure',{'metric_present':True,'service_degraded':True}),
+ ('oom','ContainerOOMKilled',{'metric_present':True,'service_degraded':True}))
+
+
 def run_scenario(name):
-    scenario=next((s for s in SCENARIOS if s[0]==name),None)
+    scenario=next((s for s in SCENARIOS+EXTRA_SCENARIOS if s[0]==name),None)
     if scenario is None:raise ValueError('Unknown simulation scenario')
     with tempfile.TemporaryDirectory(prefix='assurance-simulation-') as tmp:
         now=[2000000000.0]; store=Store(Path(tmp)/'simulation.sqlite')
@@ -65,3 +76,6 @@ def run_scenario(name):
 
 
 def run_all():return [run_scenario(s[0]) for s in SCENARIOS]
+
+
+def run_extended():return [run_scenario(s[0]) for s in SCENARIOS+EXTRA_SCENARIOS]

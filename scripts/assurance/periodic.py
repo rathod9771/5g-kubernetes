@@ -48,11 +48,47 @@ class Trial:
         if resource.getrlimit(resource.RLIMIT_AS)[0]!=resource.RLIM_INFINITY:
             raise ValueError('Finite inherited RLIMIT_AS: stop without changing limits')
         with exclusive(self.runtime/'.l3-periodic.lock'):
+            # L3_R25_GOVERNANCE_HARDENING_V1: fail BEFORE evidence or audit writes.
+            # Do not let Store.__init__ create an absent production journal.
+            journal = self.runtime/'assurance.sqlite'
+            if journal.is_symlink() or not journal.is_file():
+                raise RuntimeError('Assurance journal absent or unsafe for periodic trial')
+            governance_db = None
+            try:
+                governance_db = sqlite3.connect(journal.resolve().as_uri()+'?mode=ro',
+                                                uri=True, timeout=0.2)
+                governance_db.execute('PRAGMA query_only=ON')
+                row = governance_db.execute(
+                    "SELECT data FROM objects WHERE kind='control' AND id='governance'"
+                ).fetchone()
+            except sqlite3.Error:
+                raise RuntimeError('Assurance governance preflight unavailable') from None
+            finally:
+                if governance_db is not None:
+                    governance_db.close()
+            if row is None:
+                raise RuntimeError('OBSERVE_ONLY governance not initialized')
+            try:
+                governance = json.loads(row[0])
+            except (TypeError, ValueError):
+                raise RuntimeError('Invalid assurance governance record') from None
+            if (not isinstance(governance, dict)
+                    or governance.get('mode') != 'OBSERVE_ONLY'
+                    or governance.get('emergency_stop') is not False):
+                raise RuntimeError('Assurance governance blocks periodic collection')
             # Exclusive trial directory prevents accidental reuse/restart of this trial.
             self.evidence.mkdir(mode=0o700,parents=False,exist_ok=False)
-            store=Store(self.runtime/'assurance.sqlite')
+            store=Store(journal)
             def audit(kind,value):
-                with store.transaction() as db:store.record(db,self.wall(),kind,self.evidence.name,value)
+                with store.transaction() as db:
+                    # Close the preflight-to-start race under the SQLite write lock.
+                    if kind == 'periodic_started':
+                        current = store.get(db,'control','governance',None)
+                        if (not isinstance(current, dict)
+                                or current.get('mode') != 'OBSERVE_ONLY'
+                                or current.get('emergency_stop') is not False):
+                            raise RuntimeError('Assurance governance changed before trial start')
+                    store.record(db,self.wall(),kind,self.evidence.name,value)
             def stopping():
                 nonlocal reason
                 if (self.evidence/'STOP').exists():self.stop.set()
@@ -101,10 +137,11 @@ class Trial:
                                      ('kubernetes_request_stats','request_stats','osm_request_stats')},
                          'cpu_pressure':telemetry.get('cpu_pressure',{}),
                          'services':telemetry.get('services',{}),
+                         # L3_R26_DYNAMIC_OSM_RESTART_SCOPE_V1: all OSM-managed pods in scoped namespace
                          'protected_restart_counts':{p['name']:p['restarts'] for p in
                              telemetry.get('kubernetes',{}).get('value') or []
                              if p['name'].startswith('open5gs') or p.get('labels',{}).get('osm.etsi.org/ns-id')
-                                == '2c128db3-e27e-4dbe-8854-17751ba17680'}}
+                                is not None}}
                     cycles.append(row);audit('periodic_cycle',row)
                     if fatal or self.stop.is_set():reason='shutdown' if self.stop.is_set() else 'process_failure';break
                     failures=failures+1 if status!='LIVE' else 0

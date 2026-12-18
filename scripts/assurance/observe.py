@@ -56,6 +56,11 @@ def collect(cfg, state, read_kubernetes, osm_reader, *, alertmanager_url=None,
         events.append({**common,'alarm_type':kind,'resource':pod['name'],'node':pod['node'] or 'unknown',
             'service':state['osm'].get('active_instance_id','unknown'),
             'status':'resolved' if pod['ready'] else 'firing','observations':{'pod_ready':pod['ready'],'resource_uid':pod['uid']}})
+    # R41 collector candidates remain telemetry until governed admission.
+    import os
+    if os.environ.get('R41_COLLECTOR_SHADOW') == '1' or os.environ.get('R41_COLLECTOR_PERSIST_TRIAL') == '1' or os.environ.get('R41_COLLECTOR_NORMAL') == '1':
+        from .l3_r41_collector import collect_shadow
+        telemetry['r41_collector_shadow'] = collect_shadow(cfg,state,clock=clock)
     return telemetry,events
 
 
