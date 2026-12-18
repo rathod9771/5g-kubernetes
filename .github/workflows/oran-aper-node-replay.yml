@@ -1,0 +1,39 @@
+name: O-RAN independent APER node identity replay
+on:
+  push:
+    branches: [experiment/oran-conformance-20261210]
+    paths:
+      - .github/workflows/oran-aper-node-replay.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install independent APER decoder
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tshark
+          python3 -m venv "$RUNNER_TEMP/aper-venv"
+          "$RUNNER_TEMP/aper-venv/bin/pip" install asn1tools==0.167.0
+      - name: Reuse actual srsRAN setup-only capture
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/aper-replay"
+          gh run download 50242915707 --repo "$GITHUB_REPOSITORY" --name oran-srsran-wire-ie-audit-50242915707 --dir "$RUNNER_TEMP/aper-replay"
+          "$RUNNER_TEMP/aper-venv/bin/python" scripts/experiments/oran_aper_node_replay.py "$RUNNER_TEMP/aper-replay" "$RUNNER_TEMP/aper-replay/aper-receipt.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: srsran-aper-node-replay
+          path: |
+            ${{ runner.temp }}/aper-replay/aper-receipt.json
+            ${{ runner.temp }}/aper-replay/prior-audit.json
