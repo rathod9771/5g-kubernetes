@@ -20,10 +20,15 @@ def gnb_identity(node):
     actual=exact_fields(node,"e2ap.gnb_ID")
     require(len(choice)==len(actual)==1 and choice[0].get("show")=="0","gNB choice/identity missing or ambiguous")
     f=actual[0];v=f.get("show","")
-    require(re.fullmatch(r"[0-9]{1,10}|0[xX][0-9a-fA-F]{1,8}",v),"actual gNB ID missing from retained evidence")
-    n=int(v,16) if v.lower().startswith("0x") else int(v)
-    require(0<=n<2**32,"gNB ID out of range")
-    return n
+    if re.fullmatch(r"[0-9]{1,10}|0[xX][0-9a-fA-F]{1,8}",v):
+        n=int(v,16) if v.lower().startswith("0x") else int(v)
+        require(0<=n<2**32,"gNB ID out of range")
+        return n
+    # Wireshark may expose ASN.1 BIT STRING as bytes, not a numeric show.
+    # Keep exact encoded bytes and avoid assuming the number of padding bits.
+    raw=f.get("value","")
+    require(re.fullmatch(r"(?:[0-9a-fA-F]{2}){3,4}",raw),"actual gNB ID missing from retained evidence")
+    return {"encoded_hex":raw.lower(),"numeric_and_bit_length_unqualified":True}
 def nums(node,name):
     values=[]
     for f in fields(node,name):
@@ -85,7 +90,7 @@ def audit_e2(rows,role,retained_only=False):
         require(req["direction"]=="to_ric" and req["frame"]<rsp["frame"],"setup order "+role)
         n=req["node"];advertised=req["functions"]
         require(n["plmn"]=="02f839","unexpected synthetic PLMN "+role)
-        require(0<=n["gnb_id"]<2**32,"invalid gNB identity "+role)
+        require(isinstance(n["gnb_id"],int) and 0<=n["gnb_id"]<2**32,"gNB numeric identity/bit length unresolved "+role)
         if role=="du":require(len(n["du"])==1,"DU component ID missing")
         if role=="cu_up":require(n["cu_up"]==[1],"CU-UP component ID mismatch")
         require(accepted<=set(advertised),"unadvertised accepted RAN function")
@@ -235,7 +240,7 @@ def project(root):
             show=node.get("show","")
             value=node.get("value","")
             if re.fullmatch(r"[0-9]{1,20}|0[xX][0-9a-fA-F]{1,16}|[0-9]{1,3}(?:\.[0-9]{1,3}){3}",show):n.set("show",show)
-            if name.casefold()=="e2ap.gnb_id" and re.fullmatch(r"[0-9a-fA-F]{2,8}",value):n.set("value",value)
+            if name=="e2ap.gnb_ID" and re.fullmatch(r"(?:[0-9a-fA-F]{2}){3,4}",value):n.set("value",value)
             if name.casefold()=="e2ap.plmn_id" and re.fullmatch(r"[0-9a-fA-F]{6}",value):n.set("value",value)
         n.extend(children)
         return n
@@ -250,6 +255,10 @@ def self_test():
     require(row["node"]=={"choice":0,"plmn":"02f839","gnb_id":3584,"du":[100],"cu_up":[]} and row["functions"]==[2],"setup decode")
     require(paired({"10.0.0.3"},{"10.96.0.2"},{"10.0.0.1","10.96.0.2"},{"10.0.0.3"}),"service IP correlation")
     require(not paired({"10.0.0.3"},{"10.0.0.9"},{"10.0.0.1","10.96.0.2"},{"10.0.0.3"}),"unrelated endpoint")
+    # Real BIT STRING display can be colon-separated; keep exact wire bytes.
+    b=project(ET.fromstring(xml.replace('show="0x00000e00" value="00000e00"','show="00:00:0e:00" value="00000e00"')))
+    observed=decode_e2(b.find(".//proto[@name='e2ap']"),21,"to_ric")
+    require(observed["node"]["gnb_id"]=={"encoded_hex":"00000e00","numeric_and_bit_length_unqualified":True},"BIT STRING preservation")
     print("ORAN_WIRE_IE_CORRECTION_SELF_TEST_PASS",flush=True)
 
 def main():
