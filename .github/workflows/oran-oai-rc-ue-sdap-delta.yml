@@ -1,0 +1,40 @@
+name: O-RAN OAI UE SDAP mapping delta and end-marker component
+on:
+  push:
+    branches: [experiment/oran-conformance-20261210]
+    paths:
+      - .github/workflows/oran-oai-rc-ue-sdap-delta.yml
+      - scripts/experiments/oran_oai_rc_ue_sdap_delta.py
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    if: github.ref == 'refs/heads/experiment/oran-conformance-20261210'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: OPENAIRINTERFACE/openairinterface5g
+          ref: 31eb466a7d598a7f0a8850b0a7405dca16290b9a
+          path: oai-source
+          persist-credentials: false
+      - name: Exercise actual source-extracted UE SDAP deltas and marker construction
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          python3 -m py_compile scripts/experiments/oran_oai_rc_ue_sdap_delta.py
+          python3 scripts/experiments/oran_oai_rc_ue_sdap_delta.py oai-source "$RUNNER_TEMP/oai-ue-sdap-delta"
+          test -z "$(git -C oai-source status --porcelain)"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: oai-ue-sdap-delta-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/oai-ue-sdap-delta/receipt.json
+            ${{ runner.temp }}/oai-ue-sdap-delta/ue_sdap_delta.c
+          if-no-files-found: warn
