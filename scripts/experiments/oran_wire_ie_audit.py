@@ -13,6 +13,17 @@ def require(v,msg):
     if not v:raise ValueError(msg)
 def fields(node,name):
     return [x for x in node.iter("field") if x.get("name","").casefold()==name.casefold()]
+def exact_fields(node,name):
+    return [x for x in node.iter("field") if x.get("name")==name]
+def gnb_identity(node):
+    choice=exact_fields(node,"e2ap.gnb_id")
+    actual=exact_fields(node,"e2ap.gnb_ID")
+    require(len(choice)==len(actual)==1 and choice[0].get("show")=="0","gNB choice/identity missing or ambiguous")
+    f=actual[0];v=f.get("show","")
+    require(re.fullmatch(r"[0-9]{1,10}|0[xX][0-9a-fA-F]{1,8}",v),"actual gNB ID missing from retained evidence")
+    n=int(v,16) if v.lower().startswith("0x") else int(v)
+    require(0<=n<2**32,"gNB ID out of range")
+    return n
 def nums(node,name):
     values=[]
     for f in fields(node,name):
@@ -45,7 +56,7 @@ def decode_e2(pdu,frame,direction):
         ident=ident[0]
         row["node"]={"choice":one_num(ident,"e2ap.GlobalE2node_ID"),
                      "plmn":only_raw(ident,"e2ap.plmn_id"),
-                     "gnb_id":one_num(ident,"e2ap.gnb_id"),
+                     "gnb_id":gnb_identity(ident),
                      "du":nums(ident,"e2ap.gNB_DU_ID"),
                      "cu_up":nums(ident,"e2ap.gNB_CU_UP_ID")}
         row["functions"]=sorted({one_num(x,KEY[2]) for x in proc(n,"e2ap","RANfunction_Item")})
@@ -58,20 +69,26 @@ def decode_e2(pdu,frame,direction):
         else:
             row["actions"]=nums(n,"e2ap.RICactionID")
     return row
-def audit_e2(rows,role):
+def audit_e2(rows,role,retained_only=False):
     rows=sorted(rows,key=lambda x:x["frame"])
     requests=[x for x in rows if x["kind"]=="E2setupRequest"]
     responses=[x for x in rows if x["kind"]=="E2setupResponse"]
-    require(len(requests)==len(responses)==1,"setup count "+role)
-    req,rsp=requests[0],responses[0]
-    require(req["direction"]=="to_ric" and rsp["direction"]=="from_ric" and req["frame"]<rsp["frame"],"setup order "+role)
-    n=req["node"]
-    require(n["plmn"]=="02f839","unexpected synthetic PLMN "+role)
-    require(0<=n["gnb_id"]<2**32,"invalid gNB identity "+role)
-    if role=="du":require(len(n["du"])==1,"DU component ID missing")
-    if role=="cu_up":require(n["cu_up"]==[1],"CU-UP component ID mismatch")
+    require(len(responses)==1,"setup response count "+role)
+    rsp=responses[0]
+    require(rsp["direction"]=="from_ric","setup response direction")
     accepted=set(rsp["functions"])
-    require(accepted and accepted<=set(req["functions"]),"unadvertised accepted RAN function")
+    require(accepted,"no accepted RAN functions")
+    n=None;advertised=None
+    if not retained_only:
+        require(len(requests)==1,"setup request count "+role)
+        req=requests[0]
+        require(req["direction"]=="to_ric" and req["frame"]<rsp["frame"],"setup order "+role)
+        n=req["node"];advertised=req["functions"]
+        require(n["plmn"]=="02f839","unexpected synthetic PLMN "+role)
+        require(0<=n["gnb_id"]<2**32,"invalid gNB identity "+role)
+        if role=="du":require(len(n["du"])==1,"DU component ID missing")
+        if role=="cu_up":require(n["cu_up"]==[1],"CU-UP component ID mismatch")
+        require(accepted<=set(advertised),"unadvertised accepted RAN function")
     pending={};active={};deleting=set();controls={};done=[];rc_done=[];ind=0
     for x in rows:
         k=x["kind"]
@@ -106,7 +123,7 @@ def audit_e2(rows,role):
             require(to_ric and key in controls,"unmatched control ACK")
             rc_done.append({"key":list(key),"request":controls.pop(key),"ack":x["frame"]})
     require(done and not pending and not active and not deleting and not controls,"incomplete E2 lifecycle")
-    return {"node":n,"advertised_functions":req["functions"],"accepted_functions":sorted(accepted),"subscriptions":done,"indications":ind,"control_correlations":rc_done}
+    return {"node":n,"advertised_functions":advertised,"full_node_identity_qualified":not retained_only,"accepted_functions":sorted(accepted),"subscriptions":done,"indications":ind,"control_correlations":rc_done}
 NG=("ngap.RAN_UE_NGAP_ID","ngap.AMF_UE_NGAP_ID")
 F1=("f1ap.GNB_CU_UE_F1AP_ID","f1ap.GNB_DU_UE_F1AP_ID")
 def decode_control(pdu,frame,prefix):
@@ -226,7 +243,7 @@ def project(root):
 def paired(src,dst,a,b):
     return bool((src&a and dst&b) or (src&b and dst&a))
 def self_test():
-    xml='<pdml><packet><proto name="frame"><field name="frame.number" show="21"/></proto><proto name="e2ap"><field name="e2ap.E2setupRequest_element"><field name="e2ap.GlobalE2node_ID" show="0"><field name="e2ap.plmn_id" value="02f839"/><field name="e2ap.gnb_id" show="0x00000e00" value="00000e00"/><field name="e2ap.gNB_DU_ID" show="100"/></field><field name="e2ap.RANfunction_Item_element"><field name="e2ap.RANfunctionID" show="2"/></field><field name="nas-5gs.secret" value="deadbeef"/></field></proto></packet></pdml>'
+    xml='<pdml><packet><proto name="frame"><field name="frame.number" show="21"/></proto><proto name="e2ap"><field name="e2ap.E2setupRequest_element"><field name="e2ap.GlobalE2node_ID" show="0"><field name="e2ap.plmn_id" value="02f839"/><field name="e2ap.gnb_id" show="0"><field name="e2ap.gnb_ID" show="0x00000e00" value="00000e00"/></field><field name="e2ap.gNB_DU_ID" show="100"/></field><field name="e2ap.RANfunction_Item_element"><field name="e2ap.RANfunctionID" show="2"/></field><field name="nas-5gs.secret" value="deadbeef"/></field></proto></packet></pdml>'
     root=project(ET.fromstring(xml))
     require("deadbeef" not in ET.tostring(root,encoding="unicode"),"projection leak")
     row=decode_e2(root.find(".//proto[@name='e2ap']"),21,"to_ric")

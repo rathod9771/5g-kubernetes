@@ -49,6 +49,18 @@ jobs:
               rows=result["observations"]["e2"][role]
               print("RETAINED_E2",role,json.dumps(rows[:3]))
           print("GNB_FIELDS", [f.attrib for f in a.fields(root,"e2ap.gnb_id")])
+          bounded={}
+          for role,rows in result["observations"]["e2"].items():
+              errs=result["errors"].get(role,[])
+              assert all(e["error"] in ("actual gNB ID missing from retained evidence","decode errors") for e in errs),errs
+              bounded[role]=a.audit_e2(rows,role,retained_only=True)
+          expected={"srsran":43,"oai":90}[os.environ["RAN"]]
+          assert sum(v["indications"] for v in bounded.values())==expected
+          assert sum(len(v["subscriptions"]) for v in bounded.values())==({"srsran":2,"oai":3}[os.environ["RAN"]])
+          assert sum(len(v["control_correlations"]) for v in bounded.values())==({"srsran":0,"oai":4}[os.environ["RAN"]])
+          result["bounded_e2_correlation"]=bounded
+          (p/"replay-result.json").write_text(json.dumps(result,indent=2)+"\n")
+          print("RETAINED_E2_CORRELATION_PASS",json.dumps(bounded))
           print("RETAINED_3GPP_IDENTITY_PASS")
           PY
       - uses: actions/upload-artifact@v4
