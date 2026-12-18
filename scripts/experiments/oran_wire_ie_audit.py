@@ -167,6 +167,20 @@ def live(pcap,proof,k,roles,out):
     amf_service=json.loads(k.kub("get","svc","amf-ngap-stable","-o","json"))["spec"]["clusterIP"]
     cu_service=json.loads(k.kub("get","svc",roles.get("cu",roles.get("cu_up")),"-o","json"))["spec"]["clusterIP"]
     endpoints={"peers":peers,"ric":sorted(ric),"cu":[cu,cu_service],"core":[core,amf_service],"du":[du]}
+    if os.getenv("ORAN_OAI_APER_GATE")=="1":
+        require(set(roles)=={"cu","du"},"unexpected OAI roles")
+        configs={}
+        for role,label in roles.items():
+            pod=k.pod_for(label)
+            conf=k.kub("exec",pod["metadata"]["name"],"--","cat","/tmp/conf/"+role+".conf")
+            def integer(name):
+                values=re.findall(r"(?m)^\s*"+re.escape(name)+r"\s*=\s*(0[xX][0-9a-fA-F]+|[0-9]+)\s*;",conf)
+                require(len(values)==1,"missing/ambiguous running config "+role+" "+name)
+                return int(values[0],0)
+            plmn=re.findall(r"mcc\s*=\s*(\d+)\s*;\s*mnc\s*=\s*(\d+)\s*;\s*mnc_length\s*=\s*(\d+)\s*;",conf)
+            require(len(plmn)==1 and tuple(map(int,plmn[0]))==(208,93,2),"unexpected running PLMN "+role)
+            configs[role]={"gnb_id":integer("gNB_ID"),"du":[integer("gNB_DU_ID")] if role=="du" else [],"cu_up":[],"plmn":"02f839","pod_uid":pod["metadata"]["uid"],"pod_ip":peers[role],"config_sha256":hashlib.sha256(conf.encode()).hexdigest()}
+        out.with_name("oran-oai-running-identity.json").write_text(json.dumps({"source_sha":os.environ.get("GITHUB_SHA"),"capture_sha256":hashlib.sha256(pcap.read_bytes()).hexdigest(),"configs":configs},indent=2)+"\n")
     # Use the same capture and decoder bindings as the previously qualified run.
     args=["tshark","-n","-r",str(pcap),"-d","sctp.port==36421,e2ap","-d","sctp.port==38412,ngap","-d","sctp.port==38472,f1ap","-Y","e2ap || ngap || f1ap","-T","pdml"]
     root=ET.fromstring(subprocess.check_output(args,timeout=90))
@@ -307,6 +321,10 @@ def main():
             except Exception as error:
                 print("FAILURE_CAPTURE_PROJECTION_ERROR="+type(error).__name__+":"+str(error),flush=True)
         raise
-    if json.loads(out.read_text())["status"]!="ORAN_WIRE_IE_AUDIT_PASS":
+    if mode=="oai" and os.getenv("ORAN_OAI_APER_GATE")=="1":
+        # Baseline has already completed and cleaned up. Require independent
+        # APER receipt, never convert an incomplete original audit into PASS.
+        subprocess.run([os.environ["ORAN_APER_PYTHON"],str(Path(__file__).with_name("oran_oai_aper_live_receipt.py")),str(out.parent)],check=True)
+    elif json.loads(out.read_text())["status"]!="ORAN_WIRE_IE_AUDIT_PASS":
         raise RuntimeError("IE audit contains unresolved gaps; baseline result preserved")
 if __name__=="__main__":main()
