@@ -54,12 +54,39 @@ jobs:
               errs=result["errors"].get(role,[])
               assert all(e["error"] in ("actual gNB ID missing from retained evidence","decode errors") for e in errs),errs
               bounded[role]=a.audit_e2(rows,role,retained_only=True)
-          expected={"srsran":43,"oai":90}[os.environ["RAN"]]
-          assert sum(v["indications"] for v in bounded.values())==expected
-          assert sum(len(v["subscriptions"]) for v in bounded.values())==({"srsran":2,"oai":3}[os.environ["RAN"]])
-          assert sum(len(v["control_correlations"]) for v in bounded.values())==({"srsran":0,"oai":4}[os.environ["RAN"]])
+          # Compare exact captured frame sets with the original receipt, not
+          # callback counts or a hard-coded number of decoded PDUs.
+          ran=os.environ["RAN"]
+          receipt_name={"srsran":"oran-k8s-srsran-cuup-du-kpm-receipt.json","oai":"oran-k8s-oai-w25-multidrb-receipt.json"}[ran]
+          receipt=json.loads((p/receipt_name).read_text())
+          assert receipt["capture_sha256"]==d["capture_sha256"]
+          assert receipt["source_sha"]==d["source_sha"]
+          assert set(receipt["e2_wire"])==set(bounded)
+          diagnostics={}
+          discrepancies=[]
+          for role,rows in result["observations"]["e2"].items():
+              observed=[x["frame"] for x in rows if x["kind"]=="RICindication"]
+              expected=receipt["e2_wire"][role]["indication"]
+              missing=sorted(set(expected)-set(observed))
+              extra=sorted(set(observed)-set(expected))
+              diagnostics[role]={"decoded_pdus":len(observed),"unique_frames":len(set(observed)),"receipt_frames":len(expected),"missing_frames":missing,"extra_frames":extra,"duplicate_frame_count":len(observed)-len(set(observed))}
+              if missing or extra:discrepancies.append(role+" indication frame mismatch")
+              for kind,key in (("RICsubscriptionResponse","subscription_response"),("RICsubscriptionDeleteResponse","deletion_response")):
+                  actual={x["frame"] for x in rows if x["kind"]==kind}
+                  if actual!=set(receipt["e2_wire"][role][key]):discrepancies.append(role+" "+key+" frame mismatch")
           result["bounded_e2_correlation"]=bounded
+          result["frame_reconciliation"]=diagnostics
+          result["frame_discrepancies"]=discrepancies
           (p/"replay-result.json").write_text(json.dumps(result,indent=2)+"\n")
+          print("E2_FRAME_RECONCILIATION",json.dumps(diagnostics),flush=True)
+          print("E2_BOUNDED_CORRELATION_DETAILS",json.dumps(bounded),flush=True)
+          assert not discrepancies,discrepancies
+          assert sum(len(v["subscriptions"]) for v in bounded.values())==({"srsran":2,"oai":3}[ran])
+          assert sum(len(v["control_correlations"]) for v in bounded.values())==({"srsran":0,"oai":4}[ran])
+          if ran=="oai":
+              rc=bounded["cu"]["control_correlations"]
+              assert [x["request"] for x in rc]==receipt["rc_preview"]["wire"]["request"]
+              assert [x["ack"] for x in rc]==receipt["rc_preview"]["wire"]["ack"]
           print("RETAINED_E2_CORRELATION_PASS",json.dumps(bounded))
           print("RETAINED_3GPP_IDENTITY_PASS")
           PY
