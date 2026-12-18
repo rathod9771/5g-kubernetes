@@ -1,0 +1,58 @@
+name: OAI encoded node identity evidence replay
+on:
+  push:
+    branches: [experiment/oran-conformance-20261210]
+    paths:
+      - .github/workflows/oran-oai-encoded-node-replay.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Replay retained actual setup bytes and lifecycle
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/node-replay"
+          gh run download 50236357731 --repo "$GITHUB_REPOSITORY" --name oran-oai-wire-ie-audit-50236357731 --dir "$RUNNER_TEMP/node-replay"
+          python3 scripts/experiments/oran_wire_ie_audit.py self-test
+          python3 - <<'PY'
+          import os,sys,json,pathlib,xml.etree.ElementTree as ET
+          sys.path.insert(0,"scripts/experiments")
+          import oran_wire_ie_audit as a
+          p=pathlib.Path(os.environ["RUNNER_TEMP"])/"node-replay"
+          d=json.loads((p/"oran-wire-ie-projection.json").read_text())
+          r=json.loads((p/"oran-k8s-oai-w25-multidrb-receipt.json").read_text())
+          assert d["source_sha"]==r["source_sha"]=="317c0a97fc1ba903ec7c98bf9ae2e12d813457ee"
+          assert d["capture_sha256"]==r["capture_sha256"]=="1123c57ac9f335ef2303151afaa0d808b543b4f83ea23a28a0f66d99a14bab18"
+          result=a.evaluate(ET.fromstring(d["xml"]),d["endpoints"],p/"node-replay-result.json",d["capture_sha256"],d["source_sha"])
+          assert set(result["3gpp"])=={"ngap","f1ap"}
+          e2={}
+          for role,rows in result["observations"]["e2"].items():
+              print("ACTUAL_SETUP_DECODED",role,json.dumps([x for x in rows if x["kind"].startswith("E2setup")]),flush=True)
+              e2[role]=a.audit_e2(rows,role,encoded_only=True)
+              for kind,key in (("RICindication","indication"),("RICsubscriptionResponse","subscription_response"),("RICsubscriptionDeleteResponse","deletion_response")):
+                  assert {x["frame"] for x in rows if x["kind"]==kind}==set(r["e2_wire"][role][key]),(role,kind)
+          assert set(e2)=={"cu","du"}
+          assert e2["cu"]["node"]!=e2["du"]["node"]
+          rc=e2["cu"]["control_correlations"]
+          assert [x["request"] for x in rc]==r["rc_preview"]["wire"]["request"]
+          assert [x["ack"] for x in rc]==r["rc_preview"]["wire"]["ack"]
+          result["encoded_identity_and_lifecycle"]=e2
+          result["numeric_identity_qualified"]=False
+          (p/"node-replay-result.json").write_text(json.dumps(result,indent=2)+"\n")
+          print("OAI_ENCODED_NODE_LIFECYCLE_PASS",json.dumps(e2),flush=True)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: oai-encoded-node-replay
+          path: ${{ runner.temp }}/node-replay/node-replay-result.json

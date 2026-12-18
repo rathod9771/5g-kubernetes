@@ -137,6 +137,7 @@ jobs:
           path: |
             ${{ runner.temp }}/oran-wire-ie-audit.json
             ${{ runner.temp }}/oran-wire-ie-projection.json
+            ${{ runner.temp }}/oran-e2-setup-only.pcapng
             ${{ runner.temp }}/oran-k8s-srsran-cuup-du-kpm-receipt.json
             ${{ runner.temp }}/oran-k8s-image-proof.txt
             ${{ runner.temp }}/oran-ue-evidence/source-pins.txt

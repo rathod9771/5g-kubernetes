@@ -74,7 +74,7 @@ def decode_e2(pdu,frame,direction):
         else:
             row["actions"]=nums(n,"e2ap.RICactionID")
     return row
-def audit_e2(rows,role,retained_only=False):
+def audit_e2(rows,role,retained_only=False,encoded_only=False):
     rows=sorted(rows,key=lambda x:x["frame"])
     requests=[x for x in rows if x["kind"]=="E2setupRequest"]
     responses=[x for x in rows if x["kind"]=="E2setupResponse"]
@@ -90,7 +90,11 @@ def audit_e2(rows,role,retained_only=False):
         require(req["direction"]=="to_ric" and req["frame"]<rsp["frame"],"setup order "+role)
         n=req["node"];advertised=req["functions"]
         require(n["plmn"]=="02f839","unexpected synthetic PLMN "+role)
-        require(isinstance(n["gnb_id"],int) and 0<=n["gnb_id"]<2**32,"gNB numeric identity/bit length unresolved "+role)
+        g=n["gnb_id"]
+        if isinstance(g,dict) and encoded_only:
+            require(re.fullmatch(r"(?:[0-9a-f]{2}){3,4}",g.get("encoded_hex","")) and g.get("numeric_and_bit_length_unqualified") is True,"invalid encoded gNB identifier")
+        else:
+            require(isinstance(g,int) and 0<=g<2**32,"gNB numeric identity/bit length unresolved "+role)
         if role=="du":require(len(n["du"])==1,"DU component ID missing")
         if role=="cu_up":require(n["cu_up"]==[1],"CU-UP component ID mismatch")
         require(accepted<=set(advertised),"unadvertised accepted RAN function")
@@ -128,7 +132,7 @@ def audit_e2(rows,role,retained_only=False):
             require(to_ric and key in controls,"unmatched control ACK")
             rc_done.append({"key":list(key),"request":controls.pop(key),"ack":x["frame"]})
     require(done and not pending and not active and not deleting and not controls,"incomplete E2 lifecycle")
-    return {"node":n,"advertised_functions":advertised,"full_node_identity_qualified":not retained_only,"accepted_functions":sorted(accepted),"subscriptions":done,"indications":ind,"control_correlations":rc_done}
+    return {"node":n,"advertised_functions":advertised,"full_node_identity_qualified":not retained_only and not encoded_only, "encoded_identity_observed":not retained_only,"accepted_functions":sorted(accepted),"subscriptions":done,"indications":ind,"control_correlations":rc_done}
 NG=("ngap.RAN_UE_NGAP_ID","ngap.AMF_UE_NGAP_ID")
 F1=("f1ap.GNB_CU_UE_F1AP_ID","f1ap.GNB_DU_UE_F1AP_ID")
 def decode_control(pdu,frame,prefix):
@@ -167,6 +171,9 @@ def live(pcap,proof,k,roles,out):
     args=["tshark","-n","-r",str(pcap),"-d","sctp.port==36421,e2ap","-d","sctp.port==38412,ngap","-d","sctp.port==38472,f1ap","-Y","e2ap || ngap || f1ap","-T","pdml"]
     root=ET.fromstring(subprocess.check_output(args,timeout=90))
     projection=project(root)
+    # Retain only setup messages: no UE, NAS, indication or control traffic.
+    setup=out.with_name("oran-e2-setup-only.pcapng")
+    subprocess.run(["tshark","-n","-r",str(pcap),"-d","sctp.port==36421,e2ap","-Y","e2ap.E2setupRequest_element || e2ap.E2setupResponse_element","-w",str(setup)],check=True,timeout=60)
     saved=out.with_name("oran-wire-ie-projection.json")
     saved.write_text(json.dumps({"capture_sha256":hashlib.sha256(pcap.read_bytes()).hexdigest(),"source_sha":os.environ.get("GITHUB_SHA"),"endpoints":endpoints,"xml":ET.tostring(projection,encoding="unicode")})+"\n")
     return evaluate(projection,endpoints,out,hashlib.sha256(pcap.read_bytes()).hexdigest(),os.environ.get("GITHUB_SHA"))
@@ -274,7 +281,7 @@ def main():
         import oran_oai_rc_rrc_owner_runtime as owner
         base=owner.base;roles={"cu":"oran-oai-cu","du":"oran-oai-du"}
     elif mode=="srsran":
-        import oran_k8s_srsran_cuup_du_kpm as base
+        import oran_srsran_wire_diagnostic_runtime as base
         roles={"cu_up":"srsran-cu","du":"srsran-du"}
     else:raise ValueError("unsupported implementation")
     original=base.rp.wire
@@ -284,7 +291,22 @@ def main():
         live(pcap,proof,base.k,roles,out)
         return ret
     base.rp.wire=wrapped
-    base.main() # Preserve existing runtime gates and namespace cleanup.
+    saved_proof={}
+    original_start=base.rp.start
+    def start():
+        addr,proof=original_start();saved_proof.update(proof);return addr,proof
+    base.rp.start=start
+    try:
+        base.main() # Preserve existing runtime gates and namespace cleanup.
+    except Exception:
+        if mode=="srsran" and saved_proof and not out.exists():
+            try:
+                capture=out.with_name("oran-k8s-srsran-cuup-du-kpm.pcap")
+                if capture.is_file() and capture.stat().st_size>24:
+                    live(capture,saved_proof,base.k,roles,out)
+            except Exception as error:
+                print("FAILURE_CAPTURE_PROJECTION_ERROR="+type(error).__name__+":"+str(error),flush=True)
+        raise
     if json.loads(out.read_text())["status"]!="ORAN_WIRE_IE_AUDIT_PASS":
         raise RuntimeError("IE audit contains unresolved gaps; baseline result preserved")
 if __name__=="__main__":main()
