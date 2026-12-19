@@ -1,0 +1,42 @@
+name: Dual O-RAN scoped node identity closure
+on:
+  push:
+    branches: [experiment/oran-conformance-20261210]
+    paths:
+      - .github/workflows/oran-dual-node-closure.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  evidence:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify immutable successful run provenance and retrieve receipts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/dual-node"
+          mkdir -p "$dir"
+          python3 - <<'PY'
+          import json,subprocess
+          src=[(50277131820,"82e151f58ba06e38b9044fc95a2ffcabab8be37e"),(50277132041,"82e151f58ba06e38b9044fc95a2ffcabab8be37e")]
+          for run,sha in src:
+              meta=json.loads(subprocess.check_output(["gh","api",f"repos/rathod9771/5g-kubernetes/actions/runs/{run}"]))
+              assert meta["head_sha"]==sha and meta["head_branch"]=="experiment/oran-conformance-20261210" and meta["conclusion"]=="success"
+              jobs=json.loads(subprocess.check_output(["gh","api",f"repos/rathod9771/5g-kubernetes/actions/runs/{run}/jobs"]))["jobs"]
+              assert jobs and all(j["conclusion"]=="success" for j in jobs)
+          PY
+          gh run download 50277131820 --repo "$GITHUB_REPOSITORY" --name srsran-config-identity --dir "$dir"
+          gh run download 50277132041 --repo "$GITHUB_REPOSITORY" --name oran-oai-wire-ie-audit-50277132041 --dir "$dir"
+          python3 scripts/experiments/oran_dual_node_closure.py "$dir" "$dir/dual-node-closure.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dual-oran-scoped-node-closure
+          path: ${{ runner.temp }}/dual-node/dual-node-closure.json
