@@ -1,0 +1,17 @@
+test_atomic (__main__.Tests.test_atomic) ... ok
+test_backup (__main__.Tests.test_backup) ... ok
+test_bad_counts (__main__.Tests.test_bad_counts) ... ok
+test_capacity (__main__.Tests.test_capacity) ... ok
+test_complete (__main__.Tests.test_complete) ... ok
+test_execution (__main__.Tests.test_execution) ... ok
+test_false_success (__main__.Tests.test_false_success) ... ok
+test_governance (__main__.Tests.test_governance) ... ok
+test_partial (__main__.Tests.test_partial) ... ok
+test_pressure (__main__.Tests.test_pressure) ... ok
+test_process_failure (__main__.Tests.test_process_failure) ... ok
+test_symlink (__main__.Tests.test_symlink) ... ok
+
+----------------------------------------------------------------------
+Ran 12 tests in 0.061s
+
+OK
