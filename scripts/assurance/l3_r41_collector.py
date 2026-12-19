@@ -3,7 +3,6 @@
 One read-only bracket per collection, using reviewed role and SCTP parsers.
 Observations are source assertions, not authenticated protocol outcomes.
 """
-import concurrent.futures
 import time
 from pathlib import Path
 from . import l3_r41_five_recovery as five
@@ -86,7 +85,7 @@ def assess(state, before, after, tables, start, end, *, now):
 def collect_shadow(cfg,state,*,clock=time.time):
     """Read-only on reviewed namespace. No shell, sudo, journal or nested lock.
 
-    Parallel bounded reads; strict elapsed-time rejection, no retry loop.
+    Serial bounded reads; strict elapsed-time rejection, no retry loop.
     The normal caller already owns the collection lock.
     """
     try:
@@ -97,11 +96,16 @@ def collect_shadow(cfg,state,*,clock=time.time):
         command=['kubectl','--kubeconfig',cfg['OSM_KUBECONFIG_PATH'],'--context',five.EXPECTED_CONTEXT,
                  '--request-timeout=3s','--chunk-size=0','get',kind,'-o','json']
         if kind!='nodes':command.extend(['-n',five.NS])
-        return reader.run_json(command)
+        try:
+            return reader.run_json(command)
+        except Exception as error:
+            error.r41_resource_kind=kind
+            raise
     def bracket():
-        # Keep independent readers per subprocess, at most four in flight.
-        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-            return tuple(pool.map(api,('pods','services','endpoints','nodes')))
+        # One bounded subprocess at a time to avoid task contention.
+        return tuple(api(kind) for kind in
+                     ('pods','services','endpoints','nodes'))
+    stage='ACTIVE_STATE'
     try:
         import yaml
         active=Path(cfg['ACTIVE_STATE_PATH'])
@@ -109,6 +113,7 @@ def collect_shadow(cfg,state,*,clock=time.time):
             return report('ACTIVE_STATE_UNAVAILABLE')
         raw=active.read_bytes()
         if scope(yaml.safe_load(raw))!=scope(state):return report('ACTIVE_STATE_DRIFT')
+        stage='BEFORE_BRACKET'
         start=clock(); before=bracket(); roles=five.role_rows(before[0])
         # Transport parser enforces exact app identity, name and fixed command.
         try:
@@ -118,11 +123,30 @@ def collect_shadow(cfg,state,*,clock=time.time):
             b=bound.get(role)
             expected=scope(state)[2 if role=='amf' else 1]
             return transport.read_table(cfg,role,b['name']) if b and b['state']=='running' and roles.get(role,{}).get('service')==expected else None
-        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
-            tables=dict(zip(transport.ROLES,pool.map(table,transport.ROLES)))
+        stage='SCTP_TABLES'
+        tables={role:table(role) for role in transport.ROLES}
+        stage='AFTER_BRACKET'
         after=bracket(); end=clock()
         if active.read_bytes()!=raw:return report('ACTIVE_STATE_DRIFT')
+        stage='ASSESS'
         return assess(state,before,after,tables,start,end,now=clock())
-    except Exception:
-        # No raw subprocess output, sensitive annotations or exception strings.
-        return report('SOURCE_UNAVAILABLE')
+    except Exception as error:
+        result=report('SOURCE_UNAVAILABLE')
+        result['diagnostic']={
+            'stage':stage,
+            'exception_class':type(error).__name__,
+            'resource_kind':getattr(error,'r41_resource_kind',None)
+        }
+        detail=getattr(error,'diagnostic',None)
+        if isinstance(detail,dict):
+            allowed=('stage','exception_class','failure_class',
+                     'category','returncode','exit_code','stdout_bytes',
+                     'stderr_bytes','stderr_bytes_captured','watchdog',
+                     'cleanup_exit_code',
+                     'cleanup_signal')
+            result['diagnostic']['reader']={
+                k:detail[k] for k in allowed
+                if k in detail
+                and isinstance(detail[k],(str,int,type(None)))
+            }
+        return result

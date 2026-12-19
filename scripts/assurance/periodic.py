@@ -15,6 +15,16 @@ import sqlite3
 
 
 def collection_error(telemetry):
+    if os.environ.get('R41_COLLECTOR_NORMAL') == '1':
+        shadow=telemetry.get('r41_collector_shadow',{})
+        admission=telemetry.get('r41_persistence',{})
+        if (shadow.get('status')!='SAMPLED'
+                or admission.get('mode')!='NORMAL'
+                or admission.get('accepted')!=3
+                or admission.get('rejected')!=0
+                or admission.get('execution_allowed') is not False
+                or admission.get('recovery_executor')!='DISABLED'):
+            return True
     required=('kubernetes','nodes','kubernetes_warnings','prometheus','prometheus_targets','alertmanager','alert_groups')
     return (any(telemetry.get(key,{}).get('provenance')!='LIVE' for key in required)
             or not telemetry.get('osm')
@@ -115,6 +125,13 @@ class Trial:
                     self.process_stats={};status='LIVE';fatal=False;telemetry={};failure=None
                     try:
                         telemetry=self.execute(remaining)
+                        if os.environ.get('R41_COLLECTOR_NORMAL') == '1':
+                            shadow=telemetry.get('r41_collector_shadow',{})
+                            self.process_stats['r41_collection']={
+                                'status':shadow.get('status'),
+                                'diagnostic':shadow.get('diagnostic'),
+                                'admission':telemetry.get('r41_persistence')
+                            }
                         if collection_error(telemetry):
                             status='SOURCE_UNAVAILABLE';fatal=self.stop_on_source_error
                     except KubernetesReadError as error:
