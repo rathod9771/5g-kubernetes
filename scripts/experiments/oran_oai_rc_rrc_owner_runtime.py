@@ -26,6 +26,12 @@ def verified(*args,**kwargs):
     owners=re.findall(r"OAI_RC_OWNER_READONLY_PROBE ue=(\d+) session=(\d+) generation=(\d+) count=(\d+) stable=1 mutation=0",logs)
     if len(owners)!=1 or tuple(map(int,owners[0][:2]))!=(ue,session) or int(owners[0][2])<=0 or int(owners[0][3])!=4:
         raise RuntimeError("missing or ambiguous actual RRC/SDAP generation agreement")
+    if __import__("os").environ.get("ORAN_REQUIRE_SHADOW_RESERVATION")=="1":
+        shadow=re.findall(r"OAI_RC_SHADOW_RESERVATION_PASS ue=(\d+) session=(\d+) generation=(\d+) conflict=1 stale=1 release=1 mutation=0",logs)
+        if shadow!=[owners[0][:3]]:
+            raise RuntimeError("missing exact RRC-task shadow reservation evidence")
+        proof["shadow_reservation"]={"identity":[ue,session],"generation":int(owners[0][2]),"conflict_rejected":True,"stale_rejected":True,"released":True,"mutation":False,"async_ownership_qualified":False}
+        print("OAI_RC_SHADOW_RESERVATION_RUNTIME_PASS="+json.dumps(proof["shadow_reservation"]),flush=True)
     # Destination-first ordering must hold in the actual generated plan.
     order=[tuple(map(int,x)) for x in plans]
     if [x[1] for x in order]!=[target,target,source,source,source,target]:

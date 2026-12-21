@@ -176,6 +176,7 @@ jobs:
       - name: Qualify same-session multi-DRB QoS signaling, dedicated flow and KPM
         env:
           ORAN_OAI_APER_GATE: "1"
+          ORAN_REQUIRE_SHADOW_RESERVATION: "1"
           ORAN_APER_PYTHON: ${{ runner.temp }}/aper-venv/bin/python
         run: |
           chmod +x scripts/experiments/oran_oai_rc_preview_renderer.py
