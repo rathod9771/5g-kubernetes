@@ -5,6 +5,28 @@ from pathlib import Path
 import re
 import oran_k8s_oai_rc_multiflow as base
 
+
+def verify_async(logs, identity):
+    """Require one ordered, correlated three-dispatch receipt, not log presence alone."""
+    prefix=r"ue=(\d+) session=(\d+) generation=(\d+) token=(\d+) "
+    patterns=[
+        r"OAI_RC_ASYNC_BEGIN "+prefix+r"mutation=0",
+        r"OAI_RC_ASYNC_STALE "+prefix+r"conflict=1 stale=1 mutation=0",
+        r"OAI_RC_ASYNC_PASS "+prefix+r"stable=1 released=1 mutation=0",
+    ]
+    matches=[list(re.finditer(p,logs)) for p in patterns]
+    if "OAI_RC_ASYNC_ABORT" in logs or any(len(m)!=1 for m in matches):
+        raise RuntimeError("missing, duplicate or aborted asynchronous shadow dispatch")
+    a,b,c=(m[0] for m in matches)
+    if not (a.start()<b.start()<c.start() and a.groups()==b.groups()==c.groups()
+            and tuple(map(int,a.groups()[:3]))==tuple(identity) and int(a.group(4))>1):
+        raise RuntimeError("asynchronous shadow identity, token or dispatch order mismatch")
+    return {"identity":list(identity[:2]),"generation":identity[2],
+            "token":int(a.group(4)),"dispatches":3,"conflict_rejected":True,
+            "stale_rejected":True,"stable_readback":True,"released":True,
+            "mutation":False,"async_shadow_qualified":True,
+            "exclusive_ownership_qualified":False}
+
 original=base.preview.run
 def verified(*args,**kwargs):
     proof=original(*args,**kwargs)
@@ -32,6 +54,8 @@ def verified(*args,**kwargs):
             raise RuntimeError("missing exact RRC-task shadow reservation evidence")
         proof["shadow_reservation"]={"identity":[ue,session],"generation":int(owners[0][2]),"conflict_rejected":True,"stale_rejected":True,"released":True,"mutation":False,"async_ownership_qualified":False}
         print("OAI_RC_SHADOW_RESERVATION_RUNTIME_PASS="+json.dumps(proof["shadow_reservation"]),flush=True)
+    proof["async_shadow"]=verify_async(logs,(ue,session,int(owners[0][2])))
+    print("OAI_RC_ASYNC_SHADOW_RUNTIME_PASS="+json.dumps(proof["async_shadow"]),flush=True)
     # Destination-first ordering must hold in the actual generated plan.
     order=[tuple(map(int,x)) for x in plans]
     if [x[1] for x in order]!=[target,target,source,source,source,target]:

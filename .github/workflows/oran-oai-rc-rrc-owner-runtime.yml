@@ -6,6 +6,7 @@ on:
       - .github/workflows/oran-oai-rc-rrc-owner-runtime.yml
       - scripts/experiments/oran_oai_rc_rrc_owner_probe.py
       - scripts/experiments/oran_oai_rc_rrc_owner_runtime.py
+      - scripts/experiments/oran_oai_rc_rrc_async_selftest.py
       - scripts/experiments/oran_oai_w25_build_owner_cu.sh
       - scripts/experiments/oran_oai_w25_load_cached_owner.sh
   workflow_dispatch:
@@ -40,6 +41,7 @@ jobs:
           version: v3.21.0
       - name: Preflight RIC packaging and harness syntax
         run: |
+          python3 scripts/experiments/oran_oai_rc_rrc_async_selftest.py
           bash -n scripts/experiments/oran_rc_ric_image.sh scripts/experiments/oran_oai_w25_build_owner_cu.sh
           python3 scripts/experiments/oran_oai_w25_preserve_nssai.py --self-test
           python3 scripts/experiments/oran_oai_direct_nrf.py --self-test
